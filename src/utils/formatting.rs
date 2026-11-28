@@ -1,4 +1,4 @@
-﻿use rand::RngExt;
+use rand::RngExt;
 
 /// Formats integer numbers with comma separators (e.g. `12500` -> `"12,500"`).
 pub fn format_coins(amount: i64) -> String {
@@ -19,7 +19,7 @@ pub fn format_coins(amount: i64) -> String {
     }
 }
 
-/// Formats seconds into compact human-readable duration (e.g. `"2j 14m 05d"`).
+/// Formats seconds into clear human-readable duration (e.g. `"7 menit"`, `"12 detik"`).
 pub fn format_duration(secs: i64) -> String {
     let secs = secs.max(0);
     let days = secs / 86_400;
@@ -27,13 +27,17 @@ pub fn format_duration(secs: i64) -> String {
     let mins = (secs % 3_600) / 60;
     let rem = secs % 60;
     if days > 0 {
-        format!("{days}h {hours}j {mins}m")
+        format!("{days} hari {hours} jam {mins} menit")
     } else if hours > 0 {
-        format!("{hours}j {mins}m {rem}d")
+        format!("{hours} jam {mins} menit")
     } else if mins > 0 {
-        format!("{mins}m {rem}d")
+        if rem == 0 {
+            format!("{mins} menit")
+        } else {
+            format!("{mins} menit {rem} detik")
+        }
     } else {
-        format!("{rem}d")
+        format!("{rem} detik")
     }
 }
 

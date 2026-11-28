@@ -489,7 +489,7 @@ async fn handle_component_interaction(
         return Ok(());
     }
     if let Some(rest) = cid.strip_prefix("lb:page:") {
-        let mut parts = rest.splitn(2, ':');
+        let mut parts = rest.split(':');
         let cat = LeaderboardCategory::from_str(parts.next().unwrap_or("richest"));
         let page: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
         let total = ctx.db.count_players().await?;
@@ -699,7 +699,7 @@ async fn handle_component_interaction(
         return Ok(());
     }
     if let Some(p_str) = cid.strip_prefix("ach:page:") {
-        let page: usize = p_str.parse().unwrap_or(0);
+        let page: usize = p_str.split(':').next().and_then(|s| s.parse().ok()).unwrap_or(0);
         let st = LevelingService::get_achievement_statuses(&ctx.db, &user_id).await?;
         ctx.respond(
             interaction,

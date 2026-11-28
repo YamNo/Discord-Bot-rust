@@ -1,12 +1,14 @@
-use axum::http::StatusCode;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
 use dashmap::DashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
+use tower::Service;
 use vexora_bot::backend::{self, AppState, auth::SessionUser, auth::sign_session};
 use vexora_bot::cache::CacheService;
 use vexora_bot::cards::CardService;
-use vexora_bot::commands::{build_commands, views};
+use vexora_bot::commands::{build_commands, ecosystem_views, views};
 use vexora_bot::database::Database;
 use vexora_bot::economy::EconomyService;
 use vexora_bot::games::{
@@ -633,7 +635,7 @@ async fn test_ecosystem_rpg_pets_cards_and_prestige_preservation() {
     let _report = PetService::battle(&db, "u1", "pve", None).await.unwrap();
 
     // Cards Gacha 10x + Pack + Album
-    let (pulls, _, cost) = CardService::pull_gacha(&db, "u1", "standard", 10)
+    let (pulls, cost, _pity) = CardService::pull_gacha(&db, "u1", "standard", 10)
         .await
         .unwrap();
     assert_eq!(pulls.len(), 10);
@@ -704,17 +706,15 @@ async fn test_quests_battlepass_and_expired_event_protection() {
     assert_eq!(c1, 1);
     assert!(coins1 > 0);
     // Double-claim blocked!
-    let (c2, coins2, _, _) = QuestService::claim_all_completed(&db, "q1").await.unwrap();
-    assert_eq!(c2, 0);
-    assert_eq!(coins2, 0);
+    let double_quest = QuestService::claim_all_completed(&db, "q1").await;
+    assert!(matches!(double_quest, Err(VexoraError::Validation(_))));
 
     // Battle Pass anti-double-claim
     BattlePassService::add_exp(&db, "q1", 400).await.unwrap();
     let (bp1, bcoins1, _) = BattlePassService::claim_all_rewards(&db, "q1").await.unwrap();
     assert!(bp1 >= 1 && bcoins1 > 0);
-    let (bp2, bcoins2, _) = BattlePassService::claim_all_rewards(&db, "q1").await.unwrap();
-    assert_eq!(bp2, 0);
-    assert_eq!(bcoins2, 0);
+    let double_bp = BattlePassService::claim_all_rewards(&db, "q1").await;
+    assert!(matches!(double_bp, Err(VexoraError::Validation(_))));
 
     // Expired event cannot grant rewards
     sqlx::query("UPDATE seasonal_events SET ends_at = ?")
@@ -772,6 +772,7 @@ async fn test_guild_leave_and_tournament_cancel_refund() {
 
 #[tokio::test]
 async fn test_axum_backend_auth_security_and_public_api() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let db = setup_test_db().await;
     db.ensure_player("admin1", "admin", "AdminUser", None)
         .await
@@ -791,34 +792,70 @@ async fn test_axum_backend_auth_security_and_public_api() {
         session_secret: Arc::new(secret.clone()),
         discord_client_id: Some("12345".into()),
         discord_client_secret: None,
-        discord_redirect_uri: "http://localhost:3001/api/auth/callback".into(),
-        frontend_url: "http://localhost:3000".into(),
-        cors_origins: Arc::new(vec!["http://localhost:3000".into()]),
+        discord_redirect_uri: "https://api.vexora.example/api/auth/callback".into(),
+        frontend_url: "https://vexora.vercel.app".into(),
+        cors_origins: Arc::new(vec![
+            "http://localhost:3000".into(),
+            "https://vexora.vercel.app".into(),
+        ]),
         admin_ids: Arc::new(admin_ids),
         dev_auth_enabled: false,
         started_at: Instant::now(),
         rate_limits: Arc::new(DashMap::new()),
     };
 
-    let router = backend::build_router(state);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
+    assert!(state.cookie_attrs().contains("SameSite=None"));
+    let mut app = backend::build_router(state);
 
-    let client = reqwest::Client::new();
-    let base = format!("http://{addr}");
+    async fn call_app(
+        app: &mut axum::Router,
+        req: Request<Body>,
+    ) -> (StatusCode, serde_json::Value) {
+        std::future::poll_fn(|cx| {
+            <axum::Router as Service<Request<Body>>>::poll_ready(app, cx)
+        })
+        .await
+        .unwrap();
+        let resp = <axum::Router as Service<Request<Body>>>::call(app, req)
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let val = serde_json::from_slice(&bytes).unwrap_or_default();
+        (status, val)
+    }
 
-    // Public endpoints work without auth
-    let stats_resp = client.get(format!("{base}/api/public/stats")).send().await.unwrap();
-    assert_eq!(stats_resp.status(), StatusCode::OK);
-    let stats_json: serde_json::Value = stats_resp.json().await.unwrap();
+    // Root & Public endpoints work without auth
+    let (st_root, root_json) = call_app(
+        &mut app,
+        Request::builder().uri("/").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(st_root, StatusCode::OK);
+    assert_eq!(root_json["service"], "VEXORA API");
+
+    let (st, stats_json) = call_app(
+        &mut app,
+        Request::builder()
+            .uri("/api/public/stats")
+            .header(header::ORIGIN, "https://vexora.vercel.app")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
     assert_eq!(stats_json["total_players"], 2);
 
     // Protected route rejects unauthenticated access with 401
-    let unauth = client.get(format!("{base}/api/me/overview")).send().await.unwrap();
-    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    let (st_unauth, _) = call_app(
+        &mut app,
+        Request::builder()
+            .uri("/api/me/overview")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_unauth, StatusCode::UNAUTHORIZED);
 
     // Non-admin user gets 200 on /api/me/overview and 403 on /api/admin/overview
     let user_token = sign_session(
@@ -833,21 +870,27 @@ async fn test_axum_backend_auth_security_and_public_api() {
     )
     .unwrap();
 
-    let me_ok = client
-        .get(format!("{base}/api/me/overview"))
-        .bearer_auth(&user_token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(me_ok.status(), StatusCode::OK);
+    let (st_me, _) = call_app(
+        &mut app,
+        Request::builder()
+            .uri("/api/me/overview")
+            .header(header::AUTHORIZATION, format!("Bearer {user_token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_me, StatusCode::OK);
 
-    let adm_forbidden = client
-        .get(format!("{base}/api/admin/overview"))
-        .bearer_auth(&user_token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(adm_forbidden.status(), StatusCode::FORBIDDEN);
+    let (st_adm_forbid, _) = call_app(
+        &mut app,
+        Request::builder()
+            .uri("/api/admin/overview")
+            .header(header::AUTHORIZATION, format!("Bearer {user_token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_adm_forbid, StatusCode::FORBIDDEN);
 
     // Admin user succeeds on /api/admin/overview
     let admin_token = sign_session(
@@ -861,11 +904,142 @@ async fn test_axum_backend_auth_security_and_public_api() {
         },
     )
     .unwrap();
-    let adm_ok = client
-        .get(format!("{base}/api/admin/overview"))
-        .bearer_auth(&admin_token)
-        .send()
+    let (st_adm_ok, _) = call_app(
+        &mut app,
+        Request::builder()
+            .uri("/api/admin/overview")
+            .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_adm_ok, StatusCode::OK);
+}
+
+fn collect_custom_ids(val: &serde_json::Value, out: &mut Vec<String>) {
+    match val {
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_custom_ids(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::String(cid)) = map.get("custom_id") {
+                out.push(cid.clone());
+            }
+            for v in map.values() {
+                collect_custom_ids(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn assert_unique_v2(label: &str, comps: &[twilight_model::channel::message::component::Component]) {
+    validate_v2(comps, true).unwrap_or_else(|e| panic!("V2 validation failed in {label}: {e}"));
+    let val = serde_json::to_value(comps).unwrap();
+    let mut ids = Vec::new();
+    collect_custom_ids(&val, &mut ids);
+    let mut seen = HashSet::new();
+    for id in &ids {
+        assert!(
+            seen.insert(id.clone()),
+            "Duplicate custom_id `{id}` detected in view `{label}`! All ids: {ids:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_no_duplicate_custom_ids_across_all_views_and_games() {
+    let db = setup_test_db().await;
+    db.ensure_player("v1", "tester", "Tester", None).await.unwrap();
+    EconomyService::credit_coins(&db, "v1", 5_000, "seed", None)
         .await
         .unwrap();
-    assert_eq!(adm_ok.status(), StatusCode::OK);
+    let player = db.get_player("v1").await.unwrap();
+
+    // Base Views (including boundary states: total_pages=1, empty inventory, empty achievements)
+    assert_unique_v2("main_menu", &views::render_main_menu_v2(&player));
+    assert_unique_v2("games_launcher", &views::render_games_launcher_v2(None));
+    assert_unique_v2(
+        "profile_card",
+        &views::render_profile_card_v2(&player, Some(1), &[], true),
+    );
+    assert_unique_v2(
+        "leaderboard_single_page",
+        &views::render_leaderboard_v2(LeaderboardCategory::Richest, &[], 0, 1, None),
+    );
+    assert_unique_v2(
+        "leaderboard_multi_page",
+        &views::render_leaderboard_v2(LeaderboardCategory::MostWins, &[], 1, 3, Some(5)),
+    );
+    assert_unique_v2("balance", &views::render_balance_v2(&player, 0, 0, 0, None));
+    assert_unique_v2("shop_none", &views::render_shop_v2(&player, None, None));
+    assert_unique_v2(
+        "shop_selected",
+        &views::render_shop_v2(&player, Some("rod_carbon"), None),
+    );
+    assert_unique_v2("inventory_empty", &views::render_inventory_v2(&player, &[], None));
+    assert_unique_v2("stats_empty", &views::render_stats_v2(&player, &[], None));
+    let achs = LevelingService::get_achievement_statuses(&db, "v1")
+        .await
+        .unwrap();
+    assert_unique_v2("achievements_p0", &views::render_achievements_v2(&achs, 0, None));
+    assert_unique_v2("mp_hub", &views::render_multiplayer_hub_v2(None));
+
+    // Ecosystem Views
+    let ch = RpgService::create_character(&db, "v1", "Aegis", RpgClass::Paladin)
+        .await
+        .unwrap();
+    let rpg_stats = RpgService::computed_stats(&db, &ch).await.unwrap();
+    let equips = RpgService::get_equipment(&db, "v1").await.unwrap();
+    let rpg_inv = RpgService::get_inventory(&db, "v1").await.unwrap();
+    assert_unique_v2("rpg_profile", &ecosystem_views::render_rpg_profile_v2(&ch, &rpg_stats, None));
+    assert_unique_v2("rpg_equip", &ecosystem_views::render_rpg_equipment_v2(&ch, &equips, &rpg_inv, None));
+    assert_unique_v2("rpg_skills", &ecosystem_views::render_rpg_skills_v2(&ch, None));
+
+    let mgr = RpgBattleManager::new();
+    let battle = RpgService::start_battle(&db, &mgr, "v1", RpgZone::World, false, false)
+        .await
+        .unwrap();
+    assert_unique_v2("rpg_battle", &ecosystem_views::render_rpg_battle_v2(&battle));
+
+    let pet = PetService::catch_pet(&db, "v1").await.unwrap();
+    let pets = PetService::list_pets(&db, "v1").await.unwrap();
+    assert_unique_v2("pet_profile", &ecosystem_views::render_pet_profile_v2(Some(&pet), &pets, None));
+
+    let cards = CardService::list_cards(&db, "v1").await.unwrap();
+    let album = CardService::album_stats(&db, "v1").await.unwrap();
+    assert_unique_v2("cards_v2", &ecosystem_views::render_cards_v2(&cards, &album, None, None));
+
+    assert_unique_v2("guild_none", &ecosystem_views::render_guild_v2(None, &[], &[], None));
+    let quests = QuestService::ensure_user_quests(&db, "v1").await.unwrap();
+    assert_unique_v2("quests", &ecosystem_views::render_quests_v2(&quests, "all", None));
+    let bp = BattlePassService::get_or_create(&db, "v1").await.unwrap();
+    assert_unique_v2("battlepass", &ecosystem_views::render_battlepass_v2(&bp, None));
+    let ev = EventService::get_active_event(&db).await.unwrap();
+    assert_unique_v2("event", &ecosystem_views::render_event_v2(ev.as_ref(), None, &[], None));
+    assert_unique_v2("prestige", &ecosystem_views::render_prestige_v2(&player, &[], &[], None));
+    assert_unique_v2("marketplace", &ecosystem_views::render_marketplace_v2(&[], &[], &player, None));
+
+    // All 21 Games initial renders must have zero duplicate custom_ids
+    let gm = GameManager::new();
+    for g in GameId::ALL {
+        let sid = launch_solo_game(
+            &db,
+            &gm,
+            g,
+            PlayerInfo { user_id: "v1".into(), name: "Tester".into() },
+            0,
+        )
+        .await
+        .unwrap();
+        let arc = gm.get_session(&sid).unwrap();
+        let guard = arc.lock().await;
+        assert_unique_v2(g.as_str(), &render_session(&guard));
+    }
+
+    assert_eq!(vexora_bot::games::arcade::GATHERING_COOLDOWN_SECS, 420);
+    assert_eq!(vexora_bot::utils::format_duration(420), "7 menit");
+    assert_eq!(vexora_bot::utils::format_duration(12), "12 detik");
 }

@@ -10,9 +10,9 @@ use axum::{
         Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     routing::{get, post, put},
 };
 use dashmap::DashMap;
@@ -201,6 +201,59 @@ async fn handle_ws(mut socket: WebSocket, state: AppState) {
     }
 }
 
+async fn api_root(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let accept = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if accept.contains("text/html") {
+        let frontend = state.frontend_url.trim_end_matches('/');
+        let html = format!(
+            r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VEXORA API — Nusa Studios</title>
+  <style>
+    body {{ margin:0; font-family:system-ui,-apple-system,sans-serif; background:#05050a; color:#f1f5f9; display:flex; min-height:100vh; align-items:center; justify-content:center; padding:24px; background-image:radial-gradient(circle at 20% 20%,rgba(147,51,234,.22),transparent 40%); }}
+    .card {{ max-width:560px; width:100%; background:rgba(13,11,24,.85); border:1px solid rgba(168,85,247,.35); border-radius:20px; padding:28px; box-shadow:0 0 32px rgba(168,85,247,.2); }}
+    h1 {{ margin:0 0 6px; font-size:26px; color:#d8b4fe; }}
+    p {{ color:#cbd5e1; font-size:14px; line-height:1.55; }}
+    .links {{ display:flex; flex-wrap:wrap; gap:10px; margin-top:18px; }}
+    a {{ text-decoration:none; padding:10px 16px; border-radius:10px; font-size:13px; font-weight:700; }}
+    .primary {{ background:linear-gradient(90deg,#9333ea,#6366f1); color:#fff; }}
+    .sec {{ border:1px solid rgba(168,85,247,.35); color:#e2e8f0; background:rgba(255,255,255,.04); }}
+    code {{ background:rgba(0,0,0,.45); padding:2px 6px; border-radius:6px; color:#c084fc; font-size:12px; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>VEXORA REST API &amp; WebSocket</h1>
+    <p>Powered by <strong>Nusa Studios</strong> • Status: <code>ONLINE</code> • WebSocket: <code>/ws</code></p>
+    <p>This port serves the VEXORA backend API. Open the Web Dashboard to browse games, leaderboards, marketplace, guilds, and player controls:</p>
+    <div class="links">
+      <a class="primary" href="{frontend}">Open VEXORA Web ({frontend})</a>
+      <a class="sec" href="/health">/health</a>
+      <a class="sec" href="/api/public/stats">/api/public/stats</a>
+      <a class="sec" href="/api/public/games">/api/public/games</a>
+    </div>
+  </div>
+</body>
+</html>"#
+        );
+        return Html(html).into_response();
+    }
+    Json(serde_json::json!({
+        "status": "ok",
+        "service": "VEXORA API",
+        "studio": "Nusa Studios",
+        "frontend_url": state.frontend_url,
+        "endpoints": ["/health", "/ws", "/api/public/stats", "/api/public/games", "/api/public/leaderboard", "/api/public/market", "/api/auth/login"]
+    }))
+    .into_response()
+}
+
 async fn health_check() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "status": "ok",
@@ -234,6 +287,7 @@ pub fn build_router(state: AppState) -> Router {
         .allow_credentials(true);
 
     Router::new()
+        .route("/", get(api_root))
         .route("/health", get(health_check))
         .route("/ws", get(ws_handler))
         // Auth & Discord OAuth2

@@ -961,7 +961,7 @@ pub async fn me_cards_action(
         "gacha" => {
             let banner = req.banner_id.as_deref().unwrap_or("standard");
             let cnt = req.count.unwrap_or(1);
-            let (pulls, pity, cost) =
+            let (pulls, cost, pity) =
                 CardService::pull_gacha(&state.db, &user.user_id, banner, cnt).await?;
             Ok(Json(serde_json::json!({
                 "ok": true,

@@ -1,4 +1,4 @@
-﻿use crate::database::Database;
+use crate::database::Database;
 use crate::models::{GameId, GameOutcome, VexoraError, VexoraResult, find_shop_item};
 use crate::utils::formatting::{format_coins, now_unix};
 use crate::utils::theme::{
@@ -643,6 +643,8 @@ pub fn render_reaction(session: &GameSession) -> Vec<Component> {
 // 17. FISHING (Gear Bonus, Luck Booster, Spot Selection, Rarity Table)
 // ============================================================================
 
+pub const GATHERING_COOLDOWN_SECS: i64 = 420; // 7 menit
+
 #[derive(Debug)]
 pub struct FishingState {
     pub spot: Option<&'static str>,
@@ -732,7 +734,8 @@ pub async fn handle_fishing_action(
     };
 
     let final_val = base_val + (base_val * rod_pct / 100);
-    db.set_cooldown(user_id, "fishing", 15).await?;
+    db.set_cooldown(user_id, "fishing", GATHERING_COOLDOWN_SECS)
+        .await?;
 
     if let GameState::Fishing(st) = &mut session.state {
         st.spot = Some(spot_name);
@@ -872,7 +875,8 @@ pub async fn handle_mining_action(
         )
     };
     let effective_risk = (risk_pct - (pick_pct / 8)).max(2);
-    db.set_cooldown(user_id, "mining", 15).await?;
+    db.set_cooldown(user_id, "mining", GATHERING_COOLDOWN_SECS)
+        .await?;
 
     if collapse_roll <= effective_risk {
         if let GameState::Mining(st) = &mut session.state {

@@ -416,19 +416,19 @@ pub fn render_leaderboard_v2(
             )]),
             v2_action_row(vec![
                 v2_btn(
-                    format!("lb:page:{}:{}", category.as_str(), prev_page),
+                    format!("lb:page:{}:{}:prev", category.as_str(), prev_page),
                     "◀️ Prev",
                     ButtonStyle::Secondary,
                     page == 0,
                 ),
                 v2_btn(
-                    format!("lb:page:{}:{}", category.as_str(), next_page),
+                    format!("lb:page:{}:{}:next", category.as_str(), next_page),
                     "Next ▶️",
                     ButtonStyle::Secondary,
                     page + 1 >= total_pages,
                 ),
                 v2_btn(
-                    format!("lb:page:{}:{page}", category.as_str()),
+                    format!("lb:page:{}:{page}:refresh", category.as_str()),
                     "🔄 Refresh",
                     ButtonStyle::Primary,
                     false,
@@ -609,10 +609,11 @@ pub fn render_inventory_v2(
 
     if entries.is_empty() {
         children.push(v2_text(
-            "Inventory kamu masih kosong! Kunjungi `/shop` untuk membeli gear, booster, atau Mystery Crate.",
+            "Inventory kamu masih kosong! Klik tombol **Shop** di atas untuk membeli gear, booster, atau Mystery Crate.",
         ));
         children.push(v2_action_row(vec![
-            v2_btn("nav:shop", "🛒 Kunjungi Shop", ButtonStyle::Primary, false),
+            v2_btn("nav:balance", "💰 Balance", ButtonStyle::Primary, false),
+            v2_btn("nav:games", "🎮 21 Mini Games", ButtonStyle::Secondary, false),
             v2_btn("nav:menu", "🏠 Menu", ButtonStyle::Secondary, false),
         ]));
     } else {
@@ -818,13 +819,13 @@ pub fn render_achievements_v2(
     children.push(v2_text(lines));
     children.push(v2_action_row(vec![
         v2_btn(
-            format!("ach:page:{}", page.saturating_sub(1)),
+            format!("ach:page:{}:prev", page.saturating_sub(1)),
             "◀️ Prev",
             ButtonStyle::Secondary,
             page == 0,
         ),
         v2_btn(
-            format!("ach:page:{}", (page + 1).min(total_pages - 1)),
+            format!("ach:page:{}:next", (page + 1).min(total_pages - 1)),
             "Next ▶️",
             ButtonStyle::Secondary,
             page + 1 >= total_pages,
