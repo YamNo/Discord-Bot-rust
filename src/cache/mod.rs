@@ -1,0 +1,183 @@
+use crate::utils::now_unix;
+use dashmap::DashMap;
+use redis::AsyncCommands;
+use redis::aio::ConnectionManager;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::sync::Arc;
+use tokio::sync::broadcast;
+use tracing::{info, warn};
+
+/// Real-time WebSocket event broadcast across Bot and VEXORA Web Dashboard.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum RealtimeEvent {
+    GameCompleted {
+        game_id: String,
+        user_id: String,
+        outcome: String,
+        coins_delta: i64,
+        xp_gained: i64,
+    },
+    LevelUp {
+        user_id: String,
+        display_name: String,
+        new_level: i64,
+    },
+    MarketUpdated {
+        action: String,
+        listing_id: i64,
+        title: String,
+        price: i64,
+    },
+    GuildWarUpdated {
+        war_id: i64,
+        challenger_score: i64,
+        defender_score: i64,
+    },
+    TournamentUpdated {
+        tournament_id: i64,
+        status: String,
+    },
+    EventBossHit {
+        event_id: i64,
+        user_id: String,
+        damage: i64,
+        remaining_hp: i64,
+    },
+}
+
+#[derive(Clone)]
+pub struct CacheService {
+    redis: Option<ConnectionManager>,
+    local_ttl: Arc<DashMap<String, (String, i64)>>,
+    csrf_states: Arc<DashMap<String, i64>>,
+    pub events_tx: broadcast::Sender<RealtimeEvent>,
+}
+
+impl std::fmt::Debug for CacheService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CacheService")
+            .field("redis_connected", &self.redis.is_some())
+            .finish()
+    }
+}
+
+impl CacheService {
+    /// Connects to Redis if `REDIS_URL` is configured & reachable; otherwise uses in-memory TTL cache.
+    pub async fn connect(redis_url: Option<&str>) -> Self {
+        let (events_tx, _) = broadcast::channel(256);
+        let mut redis_conn = None;
+        if let Some(url) = redis_url.filter(|u| !u.trim().is_empty()) {
+            match redis::Client::open(url) {
+                Ok(client) => match ConnectionManager::new(client).await {
+                    Ok(mgr) => {
+                        info!("Redis cache connected successfully.");
+                        redis_conn = Some(mgr);
+                    }
+                    Err(err) => {
+                        warn!(error = ?err, "Redis unreachable; falling back to in-memory TTL cache.");
+                    }
+                },
+                Err(err) => {
+                    warn!(error = ?err, "Invalid REDIS_URL; falling back to in-memory TTL cache.");
+                }
+            }
+        }
+        Self {
+            redis: redis_conn,
+            local_ttl: Arc::new(DashMap::new()),
+            csrf_states: Arc::new(DashMap::new()),
+            events_tx,
+        }
+    }
+
+    pub fn is_redis_active(&self) -> bool {
+        self.redis.is_some()
+    }
+
+    pub fn emit(&self, event: RealtimeEvent) {
+        let _ = self.events_tx.send(event);
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<RealtimeEvent> {
+        self.events_tx.subscribe()
+    }
+
+    pub async fn set_json<T: Serialize>(&self, key: &str, value: &T, ttl_secs: i64) {
+        let Ok(payload) = serde_json::to_string(value) else {
+            return;
+        };
+        let exp = now_unix() + ttl_secs.max(1);
+        self.local_ttl
+            .insert(key.to_string(), (payload.clone(), exp));
+        if let Some(mut conn) = self.redis.clone() {
+            let _: Result<(), _> = conn.set_ex(key, payload, ttl_secs.max(1) as u64).await;
+        }
+    }
+
+    pub async fn get_json<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let now = now_unix();
+        if let Some(entry) = self.local_ttl.get(key) {
+            if entry.1 > now {
+                if let Ok(val) = serde_json::from_str::<T>(&entry.0) {
+                    return Some(val);
+                }
+            }
+        }
+        if let Some(mut conn) = self.redis.clone() {
+            if let Ok(Some(raw)) = conn.get::<_, Option<String>>(key).await {
+                if let Ok(val) = serde_json::from_str::<T>(&raw) {
+                    self.local_ttl.insert(key.to_string(), (raw, now + 15));
+                    return Some(val);
+                }
+            }
+        }
+        None
+    }
+
+    pub async fn invalidate(&self, key: &str) {
+        self.local_ttl.remove(key);
+        if let Some(mut conn) = self.redis.clone() {
+            let _: Result<(), _> = conn.del(key).await;
+        }
+    }
+
+    /// Stores a one-time OAuth2 CSRF state token for 10 minutes.
+    pub fn store_csrf(&self, state: &str) {
+        let now = now_unix();
+        if self.csrf_states.len() > 1000 {
+            self.csrf_states.retain(|_, exp| *exp > now);
+        }
+        self.csrf_states.insert(state.to_string(), now + 600);
+    }
+
+    pub fn should_sync_player(&self, user_id: &str) -> bool {
+        let now = now_unix();
+        let key = format!("psync:{user_id}");
+        if let Some(entry) = self.local_ttl.get(&key) {
+            if entry.1 > now {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn mark_player_synced(&self, user_id: &str) {
+        let key = format!("psync:{user_id}");
+        if self.local_ttl.len() > 5000 {
+            let now = now_unix();
+            self.local_ttl.retain(|_, (_, exp)| *exp > now);
+        }
+        self.local_ttl
+            .insert(key, ("1".to_string(), now_unix() + 120));
+    }
+
+    /// Consumes a one-time OAuth2 CSRF state token (prevents replay/CSRF).
+    pub fn consume_csrf(&self, state: &str) -> bool {
+        let now = now_unix();
+        match self.csrf_states.remove(state) {
+            Some((_, exp)) => exp > now,
+            None => false,
+        }
+    }
+}

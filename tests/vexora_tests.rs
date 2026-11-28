@@ -1,0 +1,871 @@
+use axum::http::StatusCode;
+use dashmap::DashMap;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Instant;
+use vexora_bot::backend::{self, AppState, auth::SessionUser, auth::sign_session};
+use vexora_bot::cache::CacheService;
+use vexora_bot::cards::CardService;
+use vexora_bot::commands::{build_commands, views};
+use vexora_bot::database::Database;
+use vexora_bot::economy::EconomyService;
+use vexora_bot::games::{
+    handle_button, handle_modal, handle_select, launch_multiplayer_game, launch_solo_game,
+    render_session,
+    session::{GameManager, GameState, PlayerInfo},
+};
+use vexora_bot::guilds::GuildService;
+use vexora_bot::leveling::LevelingService;
+use vexora_bot::marketplace::MarketplaceService;
+use vexora_bot::models::{
+    GameId, GameOutcome, LeaderboardCategory, LobbyVisibility, RpgClass, RpgZone, VexoraError,
+};
+use vexora_bot::pets::PetService;
+use vexora_bot::progression::{BattlePassService, EventService, PrestigeService, QuestService};
+use vexora_bot::rpg::{RpgBattleManager, RpgService};
+use vexora_bot::systems::{AntiSpamGuard, MultiplayerManager};
+use vexora_bot::tournaments::TournamentService;
+use vexora_bot::utils::now_unix;
+use twilight_validate::{command::command as validate_command, message::components as validate_v2};
+
+async fn setup_test_db() -> Database {
+    Database::connect_and_migrate("sqlite::memory:")
+        .await
+        .expect("in-memory sqlite migration should succeed")
+}
+
+#[tokio::test]
+async fn test_all_11_commands_registered_and_valid() {
+    let cmds = build_commands();
+    let expected = [
+        "help",
+        "menu",
+        "games",
+        "profile",
+        "leaderboard",
+        "daily",
+        "balance",
+        "shop",
+        "inventory",
+        "stats",
+        "achievements",
+        "rpg",
+        "pet",
+        "card",
+        "tournament",
+        "guild",
+        "market",
+        "quest",
+        "battlepass",
+        "event",
+        "achievement",
+        "prestige",
+    ];
+    assert_eq!(cmds.len(), expected.len());
+    for name in expected {
+        assert!(
+            cmds.iter().any(|c| c.name == name),
+            "Missing command /{name}"
+        );
+    }
+    for cmd in &cmds {
+        validate_command(cmd).unwrap_or_else(|e| panic!("Invalid command /{}: {e}", cmd.name));
+    }
+}
+
+#[tokio::test]
+async fn test_economy_deposit_withdraw_transfer_and_no_double_claim() {
+    let db = setup_test_db().await;
+    db.ensure_player("u1", "alice", "Alice", None).await.unwrap();
+    db.ensure_player("u2", "bob", "Bob", None).await.unwrap();
+
+    // Daily claim works once, second claim blocked by cooldown
+    let daily = EconomyService::claim_daily(&db, "u1").await.unwrap();
+    assert!(daily.amount_delta >= 350);
+    let second = EconomyService::claim_daily(&db, "u1").await;
+    assert!(matches!(second, Err(VexoraError::CooldownActive { .. })));
+
+    // Deposit & Withdraw
+    let dep = EconomyService::deposit(&db, "u1", 200).await.unwrap();
+    assert_eq!(dep.new_bank, 200);
+    let wd = EconomyService::withdraw(&db, "u1", 100).await.unwrap();
+    assert_eq!(wd.new_bank, 100);
+
+    // Transfer & atomic balance check
+    let tx = EconomyService::transfer(&db, "u1", "u2", "bob", "Bob", 150)
+        .await
+        .unwrap();
+    assert_eq!(tx.amount_delta, -150);
+    let bob = db.get_player("u2").await.unwrap();
+    assert_eq!(bob.wallet, 650); // 500 welcome + 150
+
+    // Insufficient funds rejected cleanly
+    let over = EconomyService::transfer(&db, "u1", "u2", "bob", "Bob", 999_999).await;
+    assert!(matches!(over, Err(VexoraError::InsufficientFunds { .. })));
+}
+
+#[tokio::test]
+async fn test_shop_inventory_and_achievements_anti_double_claim() {
+    let db = setup_test_db().await;
+    db.ensure_player("u1", "alice", "Alice", None).await.unwrap();
+    EconomyService::credit_coins(&db, "u1", 5000, "test", None)
+        .await
+        .unwrap();
+
+    // Buy rod & xp chip & vault upgrade
+    EconomyService::buy_item(&db, "u1", "rod_carbon", 1)
+        .await
+        .unwrap();
+    EconomyService::buy_item(&db, "u1", "boost_xp_1h", 1)
+        .await
+        .unwrap();
+    EconomyService::buy_item(&db, "u1", "vault_expand", 1)
+        .await
+        .unwrap();
+
+    let p = db.get_player("u1").await.unwrap();
+    assert_eq!(p.equipped_rod.as_deref(), Some("rod_carbon"));
+    assert_eq!(p.bank_capacity, 20_000);
+
+    // Activate XP booster
+    EconomyService::use_or_equip_item(&db, "u1", "boost_xp_1h")
+        .await
+        .unwrap();
+    let p2 = db.get_player("u1").await.unwrap();
+    assert!(p2.xp_boost_until > 0);
+
+    // Record win -> double XP applies + achievements unlock + claimable only once
+    let res = LevelingService::record_game_result(
+        &db,
+        "u1",
+        GameId::Wordle,
+        GameOutcome::Win,
+        200,
+        75,
+        500,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.xp_gained, 150); // 75 * 2x booster
+
+    let (cnt1, coins1, _, _) = LevelingService::claim_all_achievements(&db, "u1")
+        .await
+        .unwrap();
+    assert!(cnt1 >= 1 && coins1 > 0);
+    let (cnt2, coins2, _, _) = LevelingService::claim_all_achievements(&db, "u1")
+        .await
+        .unwrap();
+    assert_eq!(cnt2, 0);
+    assert_eq!(coins2, 0);
+}
+
+#[tokio::test]
+async fn test_all_21_games_launch_and_render_valid_components_v2() {
+    let db = setup_test_db().await;
+    let gm = GameManager::new();
+    db.ensure_player("u1", "alice", "Alice", None).await.unwrap();
+    EconomyService::credit_coins(&db, "u1", 10_000, "test", None)
+        .await
+        .unwrap();
+
+    for game in GameId::ALL {
+        let wager = if game.supports_wager() { 50 } else { 0 };
+        let sid = launch_solo_game(
+            &db,
+            &gm,
+            game,
+            PlayerInfo {
+                user_id: "u1".into(),
+                name: "Alice".into(),
+            },
+            wager,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("Failed launching {:?}: {e}", game));
+
+        let arc = gm.get_session(&sid).unwrap();
+        let guard = arc.lock().await;
+        let comps = render_session(&guard);
+        validate_v2(&comps, true).unwrap_or_else(|e| {
+            panic!("Components V2 validation failed for {:?}: {e}", game)
+        });
+    }
+}
+
+#[tokio::test]
+async fn test_interactive_gameplay_flows() {
+    let db = setup_test_db().await;
+    let gm = GameManager::new();
+    db.ensure_player("u1", "alice", "Alice", None).await.unwrap();
+    db.ensure_player("u2", "bob", "Bob", None).await.unwrap();
+
+    // 1. Wordle modal solve
+    let wid = launch_solo_game(
+        &db,
+        &gm,
+        GameId::Wordle,
+        PlayerInfo {
+            user_id: "u1".into(),
+            name: "Alice".into(),
+        },
+        0,
+    )
+    .await
+    .unwrap();
+    let w_arc = gm.get_session(&wid).unwrap();
+    let secret = {
+        let g = w_arc.lock().await;
+        match &g.state {
+            GameState::Wordle(st) => st.secret.clone(),
+            _ => unreachable!(),
+        }
+    };
+    {
+        let mut g = w_arc.lock().await;
+        let comps = handle_modal(&db, &mut g, "u1", "wordle", &secret)
+            .await
+            .unwrap();
+        validate_v2(&comps, true).unwrap();
+        assert!(g.finished);
+        assert!(g.settled);
+    }
+
+    // 2. Tic Tac Toe PvP + Spectator + No double settle
+    let tid = launch_multiplayer_game(
+        &db,
+        &gm,
+        GameId::TicTacToe,
+        vec![
+            PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
+            PlayerInfo { user_id: "u2".into(), name: "Bob".into() },
+        ],
+        0,
+    )
+    .await
+    .unwrap();
+    let t_arc = gm.get_session(&tid).unwrap();
+    {
+        let mut g = t_arc.lock().await;
+        // Unauthorized user cannot move
+        let bad = handle_button(&db, &mut g, "u2", "0").await;
+        assert!(matches!(bad, Err(VexoraError::UnauthorizedAction)));
+        // Valid alternating moves: P1 wins row 0 (0,1,2)
+        handle_button(&db, &mut g, "u1", "0").await.unwrap();
+        handle_button(&db, &mut g, "u2", "3").await.unwrap();
+        handle_button(&db, &mut g, "u1", "1").await.unwrap();
+        handle_button(&db, &mut g, "u2", "4").await.unwrap();
+        handle_button(&db, &mut g, "u1", "2").await.unwrap();
+        assert!(g.finished);
+        assert!(g.settled);
+    }
+
+    // 3. Werewolf night & day vote phase
+    let wwid = launch_multiplayer_game(
+        &db,
+        &gm,
+        GameId::Werewolf,
+        vec![PlayerInfo { user_id: "u1".into(), name: "Alice".into() }],
+        0,
+    )
+    .await
+    .unwrap();
+    let ww_arc = gm.get_session(&wwid).unwrap();
+    {
+        let mut g = ww_arc.lock().await;
+        handle_button(&db, &mut g, "u1", "role").await.unwrap();
+        handle_button(&db, &mut g, "u1", "resolve_night")
+            .await
+            .unwrap();
+        let comps = render_session(&g);
+        validate_v2(&comps, true).unwrap();
+    }
+
+    // 4. Hangman select menu letter
+    let hid = launch_solo_game(
+        &db,
+        &gm,
+        GameId::Hangman,
+        PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
+        0,
+    )
+    .await
+    .unwrap();
+    let h_arc = gm.get_session(&hid).unwrap();
+    {
+        let mut g = h_arc.lock().await;
+        handle_select(&db, &mut g, "u1", "am", "A").await.unwrap();
+        let comps = render_session(&g);
+        validate_v2(&comps, true).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn test_multiplayer_lobby_matchmaking_and_ui_views() {
+    let db = setup_test_db().await;
+    let mp = MultiplayerManager::new();
+    let p1 = db.ensure_player("u1", "alice", "Alice", None).await.unwrap();
+    let _p2 = db.ensure_player("u2", "bob", "Bob", None).await.unwrap();
+
+    // Private room requires invite or code
+    let room = mp
+        .create_lobby(
+            GameId::ConnectFour,
+            "u1".into(),
+            "Alice".into(),
+            123,
+            LobbyVisibility::Private,
+            0,
+        )
+        .unwrap();
+    assert!(mp.join_lobby(&room.code, "u2".into(), "Bob".into(), false).is_err());
+    let joined = mp
+        .join_lobby(&room.code, "u2".into(), "Bob".into(), true)
+        .unwrap();
+    assert_eq!(joined.players.len(), 2);
+    let (spec_room, added) = mp.toggle_spectator(&room.code, "u3".into()).unwrap();
+    assert!(added);
+    validate_v2(&views::render_lobby_v2(&spec_room), true).unwrap();
+
+    // Matchmaking queue pairs two players
+    let first = mp
+        .enqueue_or_match(GameId::Rps, "u1".into(), "Alice".into(), 1)
+        .unwrap();
+    assert!(first.is_err());
+    let matched = mp
+        .enqueue_or_match(GameId::Rps, "u2".into(), "Bob".into(), 1)
+        .unwrap();
+    assert!(matched.is_ok());
+
+    // Validate all UI screens against Discord Components V2 validator
+    validate_v2(&views::render_main_menu_v2(&p1), true).unwrap();
+    validate_v2(&views::render_games_launcher_v2(None), true).unwrap();
+    validate_v2(&views::render_profile_card_v2(&p1, Some(1), &["🏅".into()], true), true).unwrap();
+    let lb = db.get_leaderboard(LeaderboardCategory::Richest, 10, 0).await.unwrap();
+    validate_v2(&views::render_leaderboard_v2(LeaderboardCategory::Richest, &lb, 0, 1, Some(1)), true).unwrap();
+    validate_v2(&views::render_balance_v2(&p1, 0, 0, 0, None), true).unwrap();
+    validate_v2(&views::render_shop_v2(&p1, Some("rod_carbon"), None), true).unwrap();
+    validate_v2(&views::render_inventory_v2(&p1, &[], None), true).unwrap();
+    validate_v2(&views::render_stats_v2(&p1, &[], None), true).unwrap();
+    let achs = LevelingService::get_achievement_statuses(&db, "u1").await.unwrap();
+    validate_v2(&views::render_achievements_v2(&achs, 0, None), true).unwrap();
+    validate_v2(&views::render_multiplayer_hub_v2(None), true).unwrap();
+
+    // Anti-spam guard blocks rapid flood
+    let guard = AntiSpamGuard::default();
+    for _ in 0..8 {
+        guard.check("u1").unwrap();
+    }
+    assert!(matches!(guard.check("u1"), Err(VexoraError::RateLimited)));
+}
+
+#[tokio::test]
+async fn test_remaining_games_casino_arcade_and_social_flows() {
+    let db = setup_test_db().await;
+    let gm = GameManager::new();
+    db.ensure_player("u1", "alice", "Alice", None).await.unwrap();
+    db.ensure_player("u2", "bob", "Bob", None).await.unwrap();
+    EconomyService::credit_coins(&db, "u1", 10_000, "test", None)
+        .await
+        .unwrap();
+
+    // Minesweeper flag + safe click + cashout
+    let mid = launch_solo_game(
+        &db,
+        &gm,
+        GameId::Minesweeper,
+        PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
+        100,
+    )
+    .await
+    .unwrap();
+    let m_arc = gm.get_session(&mid).unwrap();
+    {
+        let mut g = m_arc.lock().await;
+        let safe_idx = match &g.state {
+            GameState::Minesweeper(st) => (0..20).find(|&i| !st.mines[i]).unwrap(),
+            _ => unreachable!(),
+        };
+        handle_button(&db, &mut g, "u1", &safe_idx.to_string())
+            .await
+            .unwrap();
+        handle_button(&db, &mut g, "u1", "cashout").await.unwrap();
+        assert!(g.finished && g.settled);
+    }
+
+    // Blackjack stand / hit flow
+    let bjid = launch_solo_game(
+        &db,
+        &gm,
+        GameId::Blackjack,
+        PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
+        100,
+    )
+    .await
+    .unwrap();
+    let bj_arc = gm.get_session(&bjid).unwrap();
+    {
+        let mut g = bj_arc.lock().await;
+        if !g.finished {
+            handle_button(&db, &mut g, "u1", "stand").await.unwrap();
+        }
+        assert!(g.finished && g.settled);
+    }
+
+    // Fishing & Mining cooldowns enforced
+    let fid = launch_solo_game(
+        &db,
+        &gm,
+        GameId::Fishing,
+        PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
+        0,
+    )
+    .await
+    .unwrap();
+    let f_arc = gm.get_session(&fid).unwrap();
+    {
+        let mut g = f_arc.lock().await;
+        handle_button(&db, &mut g, "u1", "lagoon").await.unwrap();
+        assert!(g.finished && g.settled);
+    }
+    assert!(matches!(
+        launch_solo_game(
+            &db,
+            &gm,
+            GameId::Fishing,
+            PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
+            0
+        )
+        .await,
+        Err(VexoraError::CooldownActive { .. })
+    ));
+
+    let mnid = launch_solo_game(
+        &db,
+        &gm,
+        GameId::Mining,
+        PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
+        0,
+    )
+    .await
+    .unwrap();
+    let mn_arc = gm.get_session(&mnid).unwrap();
+    {
+        let mut g = mn_arc.lock().await;
+        handle_button(&db, &mut g, "u1", "coal").await.unwrap();
+        assert!(g.finished && g.settled);
+    }
+
+    // Number Guessing exact win via modal
+    let nid = launch_solo_game(
+        &db,
+        &gm,
+        GameId::NumberGuess,
+        PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
+        0,
+    )
+    .await
+    .unwrap();
+    let n_arc = gm.get_session(&nid).unwrap();
+    let secret_num = {
+        let g = n_arc.lock().await;
+        match &g.state {
+            GameState::NumberGuess(st) => st.secret,
+            _ => unreachable!(),
+        }
+    };
+    {
+        let mut g = n_arc.lock().await;
+        handle_modal(&db, &mut g, "u1", "num", &secret_num.to_string())
+            .await
+            .unwrap();
+        assert!(g.finished && g.settled);
+    }
+
+    // Reaction Test early click triggers false start loss
+    let rid = launch_solo_game(
+        &db,
+        &gm,
+        GameId::ReactionTest,
+        PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
+        0,
+    )
+    .await
+    .unwrap();
+    let r_arc = gm.get_session(&rid).unwrap();
+    {
+        let mut g = r_arc.lock().await;
+        handle_button(&db, &mut g, "u1", "start").await.unwrap();
+        handle_button(&db, &mut g, "u1", "hit").await.unwrap();
+        assert!(g.finished && g.settled);
+    }
+
+    // Coin Flip & Dice Roll PvP
+    let cfid = launch_multiplayer_game(
+        &db,
+        &gm,
+        GameId::CoinFlip,
+        vec![
+            PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
+            PlayerInfo { user_id: "u2".into(), name: "Bob".into() },
+        ],
+        0,
+    )
+    .await
+    .unwrap();
+    {
+        let arc = gm.get_session(&cfid).unwrap();
+        let mut g = arc.lock().await;
+        handle_button(&db, &mut g, "u1", "heads").await.unwrap();
+        assert!(g.finished && g.settled);
+    }
+
+    let did = launch_multiplayer_game(
+        &db,
+        &gm,
+        GameId::DiceRoll,
+        vec![
+            PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
+            PlayerInfo { user_id: "u2".into(), name: "Bob".into() },
+        ],
+        0,
+    )
+    .await
+    .unwrap();
+    {
+        let arc = gm.get_session(&did).unwrap();
+        let mut g = arc.lock().await;
+        handle_button(&db, &mut g, "u1", "duel").await.unwrap();
+        handle_button(&db, &mut g, "u2", "duel").await.unwrap();
+        assert!(g.finished && g.settled);
+    }
+
+    // Bingo draw loop until win
+    let bid = launch_solo_game(
+        &db,
+        &gm,
+        GameId::Bingo,
+        PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
+        0,
+    )
+    .await
+    .unwrap();
+    {
+        let arc = gm.get_session(&bid).unwrap();
+        let mut g = arc.lock().await;
+        for _ in 0..30 {
+            if g.finished {
+                break;
+            }
+            handle_button(&db, &mut g, "u1", "draw").await.unwrap();
+        }
+        assert!(g.finished && g.settled);
+    }
+
+    // Mafia night -> day phase
+    let mfid = launch_multiplayer_game(
+        &db,
+        &gm,
+        GameId::Mafia,
+        vec![PlayerInfo { user_id: "u1".into(), name: "Alice".into() }],
+        0,
+    )
+    .await
+    .unwrap();
+    {
+        let arc = gm.get_session(&mfid).unwrap();
+        let mut g = arc.lock().await;
+        handle_button(&db, &mut g, "u1", "resolve_night")
+            .await
+            .unwrap();
+        validate_v2(&render_session(&g), true).unwrap();
+    }
+
+    // Validate Help embeds across all topics
+    for topic in ["overview", "games", "economy", "leveling", "multiplayer"] {
+        let resp = views::render_help(topic);
+        let embeds = resp.data.as_ref().unwrap().embeds.as_ref().unwrap();
+        for e in embeds {
+            twilight_validate::embed::embed(e).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_ecosystem_rpg_pets_cards_and_prestige_preservation() {
+    let db = setup_test_db().await;
+    db.ensure_player("u1", "hero", "HeroOne", None).await.unwrap();
+    EconomyService::credit_coins(&db, "u1", 25_000, "test_seed", None)
+        .await
+        .unwrap();
+
+    // RPG character, combat, skill allocation
+    let ch = RpgService::create_character(&db, "u1", "Astra", RpgClass::Warrior)
+        .await
+        .unwrap();
+    assert_eq!(ch.class_id, "warrior");
+    let ch2 = RpgService::allocate_skill_point(&db, "u1", "str")
+        .await
+        .unwrap();
+    assert_eq!(ch2.strength, ch.strength + 3);
+
+    let rpg_mgr = RpgBattleManager::new();
+    let mut battle = RpgService::start_battle(&db, &rpg_mgr, "u1", RpgZone::World, false, false)
+        .await
+        .unwrap();
+    assert!(!battle.finished);
+    let mut turns = 0;
+    loop {
+        RpgService::take_battle_turn(&db, &mut battle, "u1", "attack")
+            .await
+            .unwrap();
+        turns += 1;
+        if battle.finished || turns > 25 {
+            break;
+        }
+    }
+
+    // Virtual Pets: catch, feed, train, battle
+    let pet = PetService::catch_pet(&db, "u1").await.unwrap();
+    let fed = PetService::feed_pet(&db, "u1", Some(pet.id)).await.unwrap();
+    assert_eq!(fed.hunger, 100);
+    let (trained, _) = PetService::train_pet(&db, "u1", Some(pet.id)).await.unwrap();
+    assert!(trained.exp >= 35 || trained.level >= 2);
+    let _report = PetService::battle(&db, "u1", "pve", None).await.unwrap();
+
+    // Cards Gacha 10x + Pack + Album
+    let (pulls, _, cost) = CardService::pull_gacha(&db, "u1", "standard", 10)
+        .await
+        .unwrap();
+    assert_eq!(pulls.len(), 10);
+    assert_eq!(cost, 1350);
+    let pack = CardService::open_card_pack(&db, "u1").await.unwrap();
+    assert_eq!(pack.len(), 3);
+    let album = CardService::album_stats(&db, "u1").await.unwrap();
+    assert!(album.unique_owned >= 1);
+
+    // Prestige validation (< Lv 15 fails; Lv 16 unconfirmed fails; Lv 16 confirmed preserves all assets)
+    assert!(PrestigeService::perform_prestige(&db, "u1", true).await.is_err());
+    sqlx::query("UPDATE players SET level = 16, xp = 123 WHERE user_id = 'u1'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(PrestigeService::perform_prestige(&db, "u1", false).await.is_err());
+
+    let wallet_before = db.get_player("u1").await.unwrap().wallet;
+    let ph = PrestigeService::perform_prestige(&db, "u1", true)
+        .await
+        .unwrap();
+    assert_eq!(ph.prestige_level, 1);
+
+    let after = db.get_player("u1").await.unwrap();
+    assert_eq!(after.level, 1);
+    assert_eq!(after.xp, 0);
+    assert_eq!(after.prestige_level, 1);
+    assert_eq!(after.wallet, wallet_before + ph.bonus_coins);
+    assert!(RpgService::get_character(&db, "u1").await.unwrap().is_some());
+    assert!(!PetService::list_pets(&db, "u1").await.unwrap().is_empty());
+    assert!(!CardService::list_cards(&db, "u1").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_concurrent_marketplace_buy_prevents_double_purchase() {
+    let db = setup_test_db().await;
+    db.ensure_player("seller", "seller", "Seller", None).await.unwrap();
+    db.ensure_player("buyer1", "buyer1", "Buyer1", None).await.unwrap();
+    db.ensure_player("buyer2", "buyer2", "Buyer2", None).await.unwrap();
+    EconomyService::credit_coins(&db, "seller", 2_000, "seed", None).await.unwrap();
+    EconomyService::credit_coins(&db, "buyer1", 5_000, "seed", None).await.unwrap();
+    EconomyService::credit_coins(&db, "buyer2", 5_000, "seed", None).await.unwrap();
+
+    EconomyService::buy_item(&db, "seller", "rod_carbon", 1).await.unwrap();
+    let listing = MarketplaceService::create_listing(&db, "seller", "item", "rod_carbon", 1000)
+        .await
+        .unwrap();
+
+    let (r1, r2) = tokio::join!(
+        MarketplaceService::buy_listing(&db, "buyer1", listing.id),
+        MarketplaceService::buy_listing(&db, "buyer2", listing.id)
+    );
+    let ok_count = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
+    assert_eq!(ok_count, 1, "Only ONE concurrent buyer may succeed!");
+
+    let seller_after = db.get_player("seller").await.unwrap();
+    assert!(seller_after.wallet > 2_000);
+}
+
+#[tokio::test]
+async fn test_quests_battlepass_and_expired_event_protection() {
+    let db = setup_test_db().await;
+    db.ensure_player("q1", "quester", "Quester", None).await.unwrap();
+    EconomyService::credit_coins(&db, "q1", 3_000, "seed", None).await.unwrap();
+
+    QuestService::advance(&db, "q1", "d_play_3", 3).await.unwrap();
+    let (c1, coins1, _, _) = QuestService::claim_all_completed(&db, "q1").await.unwrap();
+    assert_eq!(c1, 1);
+    assert!(coins1 > 0);
+    // Double-claim blocked!
+    let (c2, coins2, _, _) = QuestService::claim_all_completed(&db, "q1").await.unwrap();
+    assert_eq!(c2, 0);
+    assert_eq!(coins2, 0);
+
+    // Battle Pass anti-double-claim
+    BattlePassService::add_exp(&db, "q1", 400).await.unwrap();
+    let (bp1, bcoins1, _) = BattlePassService::claim_all_rewards(&db, "q1").await.unwrap();
+    assert!(bp1 >= 1 && bcoins1 > 0);
+    let (bp2, bcoins2, _) = BattlePassService::claim_all_rewards(&db, "q1").await.unwrap();
+    assert_eq!(bp2, 0);
+    assert_eq!(bcoins2, 0);
+
+    // Expired event cannot grant rewards
+    sqlx::query("UPDATE seasonal_events SET ends_at = ?")
+        .bind(now_unix() - 60)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(EventService::attack_event_boss(&db, "q1").await.is_err());
+    assert!(EventService::buy_event_item(&db, "q1", "ev_coins_500").await.is_err());
+}
+
+#[tokio::test]
+async fn test_guild_leave_and_tournament_cancel_refund() {
+    let db = setup_test_db().await;
+    db.ensure_player("g1", "master", "Master", None).await.unwrap();
+    db.ensure_player("g2", "member", "Member", None).await.unwrap();
+    EconomyService::credit_coins(&db, "g1", 3_000, "seed", None).await.unwrap();
+    EconomyService::credit_coins(&db, "g2", 3_000, "seed", None).await.unwrap();
+
+    GuildService::create_guild(&db, "g1", "Nusa Guild", "NUSA")
+        .await
+        .unwrap();
+    GuildService::join_guild(&db, "g2", "NUSA").await.unwrap();
+    let msg = GuildService::leave_guild(&db, "g1").await.unwrap();
+    assert!(msg.contains("Master") || msg.contains("Guild"));
+    // Member should now be Guild Master
+    let (_, m2) = GuildService::require_user_guild(&db, "g2").await.unwrap();
+    assert_eq!(m2.role, "master");
+
+    // Tournament join + cancel refund
+    let t = TournamentService::create_tournament(
+        &db,
+        "g1",
+        "VEXORA Open",
+        GameId::TicTacToe,
+        "single_elim",
+        8,
+        250,
+        1000,
+        "Standard",
+    )
+    .await
+    .unwrap();
+    let g1_before = db.get_player("g1").await.unwrap().wallet;
+    let g2_before = db.get_player("g2").await.unwrap().wallet;
+    TournamentService::join_tournament(&db, t.id, "g1").await.unwrap();
+    TournamentService::join_tournament(&db, t.id, "g2").await.unwrap();
+    let refunds = TournamentService::cancel_tournament(&db, t.id, "g1")
+        .await
+        .unwrap();
+    assert_eq!(refunds, 2);
+    assert_eq!(db.get_player("g1").await.unwrap().wallet, g1_before);
+    assert_eq!(db.get_player("g2").await.unwrap().wallet, g2_before);
+}
+
+#[tokio::test]
+async fn test_axum_backend_auth_security_and_public_api() {
+    let db = setup_test_db().await;
+    db.ensure_player("admin1", "admin", "AdminUser", None)
+        .await
+        .unwrap();
+    db.ensure_player("user1", "player", "NormalUser", None)
+        .await
+        .unwrap();
+
+    let mut admin_ids = HashSet::new();
+    admin_ids.insert("admin1".to_string());
+    let secret = b"test-secret-key-at-least-32-bytes-long!".to_vec();
+
+    let state = AppState {
+        db,
+        cache: CacheService::connect(None).await,
+        http_client: reqwest::Client::new(),
+        session_secret: Arc::new(secret.clone()),
+        discord_client_id: Some("12345".into()),
+        discord_client_secret: None,
+        discord_redirect_uri: "http://localhost:3001/api/auth/callback".into(),
+        frontend_url: "http://localhost:3000".into(),
+        cors_origins: Arc::new(vec!["http://localhost:3000".into()]),
+        admin_ids: Arc::new(admin_ids),
+        dev_auth_enabled: false,
+        started_at: Instant::now(),
+        rate_limits: Arc::new(DashMap::new()),
+    };
+
+    let router = backend::build_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // Public endpoints work without auth
+    let stats_resp = client.get(format!("{base}/api/public/stats")).send().await.unwrap();
+    assert_eq!(stats_resp.status(), StatusCode::OK);
+    let stats_json: serde_json::Value = stats_resp.json().await.unwrap();
+    assert_eq!(stats_json["total_players"], 2);
+
+    // Protected route rejects unauthenticated access with 401
+    let unauth = client.get(format!("{base}/api/me/overview")).send().await.unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Non-admin user gets 200 on /api/me/overview and 403 on /api/admin/overview
+    let user_token = sign_session(
+        &secret,
+        &SessionUser {
+            user_id: "user1".into(),
+            username: "player".into(),
+            display_name: "NormalUser".into(),
+            avatar: None,
+            exp: now_unix() + 3600,
+        },
+    )
+    .unwrap();
+
+    let me_ok = client
+        .get(format!("{base}/api/me/overview"))
+        .bearer_auth(&user_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me_ok.status(), StatusCode::OK);
+
+    let adm_forbidden = client
+        .get(format!("{base}/api/admin/overview"))
+        .bearer_auth(&user_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(adm_forbidden.status(), StatusCode::FORBIDDEN);
+
+    // Admin user succeeds on /api/admin/overview
+    let admin_token = sign_session(
+        &secret,
+        &SessionUser {
+            user_id: "admin1".into(),
+            username: "admin".into(),
+            display_name: "AdminUser".into(),
+            avatar: None,
+            exp: now_unix() + 3600,
+        },
+    )
+    .unwrap();
+    let adm_ok = client
+        .get(format!("{base}/api/admin/overview"))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(adm_ok.status(), StatusCode::OK);
+}

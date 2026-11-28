@@ -1,0 +1,660 @@
+use crate::cache::RealtimeEvent;
+use crate::cards::CardService;
+use crate::commands::ecosystem_views;
+use crate::guilds::GuildService;
+use crate::handlers::BotContext;
+use crate::marketplace::MarketplaceService;
+use crate::models::{Player, RpgZone, VexoraError, VexoraResult};
+use crate::pets::PetService;
+use crate::progression::{BattlePassService, EventService, PrestigeService, QuestService};
+use crate::rpg::RpgService;
+use crate::tournaments::TournamentService;
+use crate::utils::formatting::format_coins;
+use crate::utils::theme::{COLOR_PURPLE, v2_container, v2_modal, v2_response, v2_text, v2_update};
+use twilight_model::{
+    application::interaction::{Interaction, message_component::MessageComponentInteractionData},
+    channel::message::component::TextInputStyle,
+};
+
+pub async fn handle_eco_component(
+    ctx: &BotContext,
+    interaction: &Interaction,
+    data: &MessageComponentInteractionData,
+    user_id: &str,
+    player: &Player,
+) -> VexoraResult<bool> {
+    let cid = data.custom_id.as_str();
+    if !cid.starts_with("eco:") {
+        return Ok(false);
+    }
+
+    // RPG Turn-Based Battle Buttons: eco:rpgb:<battle_id>:<action>
+    if let Some(rest) = cid.strip_prefix("eco:rpgb:") {
+        let mut parts = rest.splitn(2, ':');
+        let bid = parts.next().unwrap_or("");
+        let action = parts.next().unwrap_or("");
+        let arc = ctx
+            .rpg_battles
+            .battles
+            .get(bid)
+            .map(|e| e.value().clone())
+            .ok_or(VexoraError::SessionEnded)?;
+        let comps = {
+            let mut b = arc.lock().await;
+            RpgService::take_battle_turn(&ctx.db, &mut b, user_id, action).await?;
+            if b.finished && b.player_hp > 0 {
+                let _ = QuestService::advance(&ctx.db, user_id, "d_adv_1", 1).await;
+                let _ = QuestService::advance(&ctx.db, user_id, "w_mon_10", 1).await;
+                if matches!(b.zone, RpgZone::Dungeon | RpgZone::Castle) {
+                    let _ = QuestService::advance(&ctx.db, user_id, "w_dung_5", 1).await;
+                }
+                let _ = BattlePassService::add_exp(&ctx.db, user_id, 45).await;
+            }
+            ecosystem_views::render_rpg_battle_v2(&b)
+        };
+        ctx.respond(interaction, &v2_update(comps)).await;
+        return Ok(true);
+    }
+
+    // RPG Navigation & Actions
+    if let Some(rest) = cid.strip_prefix("eco:rpg:") {
+        if rest == "profile" {
+            let ch = RpgService::require_character(&ctx.db, user_id).await?;
+            let stats = RpgService::computed_stats(&ctx.db, &ch).await?;
+            ctx.respond(
+                interaction,
+                &v2_update(ecosystem_views::render_rpg_profile_v2(&ch, &stats, None)),
+            )
+            .await;
+            return Ok(true);
+        }
+        if rest == "zone" {
+            let z = data.values.first().map(String::as_str).unwrap_or("world");
+            let battle = RpgService::start_battle(
+                &ctx.db,
+                &ctx.rpg_battles,
+                user_id,
+                RpgZone::from_str(z),
+                false,
+                false,
+            )
+            .await?;
+            ctx.respond(
+                interaction,
+                &v2_response(ecosystem_views::render_rpg_battle_v2(&battle)),
+            )
+            .await;
+            return Ok(true);
+        }
+        if let Some(z) = rest.strip_prefix("adv:") {
+            let battle = RpgService::start_battle(
+                &ctx.db,
+                &ctx.rpg_battles,
+                user_id,
+                RpgZone::from_str(z),
+                false,
+                false,
+            )
+            .await?;
+            ctx.respond(
+                interaction,
+                &v2_response(ecosystem_views::render_rpg_battle_v2(&battle)),
+            )
+            .await;
+            return Ok(true);
+        }
+        if rest == "boss" || rest == "daily" {
+            let ch = RpgService::require_character(&ctx.db, user_id).await?;
+            let battle = RpgService::start_battle(
+                &ctx.db,
+                &ctx.rpg_battles,
+                user_id,
+                RpgZone::from_str(&ch.current_zone),
+                rest == "boss",
+                rest == "daily",
+            )
+            .await?;
+            ctx.respond(
+                interaction,
+                &v2_response(ecosystem_views::render_rpg_battle_v2(&battle)),
+            )
+            .await;
+            return Ok(true);
+        }
+        if rest == "equip_view" {
+            let ch = RpgService::require_character(&ctx.db, user_id).await?;
+            let eq = RpgService::get_equipment(&ctx.db, user_id).await?;
+            let inv = RpgService::get_inventory(&ctx.db, user_id).await?;
+            ctx.respond(
+                interaction,
+                &v2_update(ecosystem_views::render_rpg_equipment_v2(&ch, &eq, &inv, None)),
+            )
+            .await;
+            return Ok(true);
+        }
+        if rest == "equip_sel" || rest == "upg_sel" {
+            let eid: i64 = data
+                .values
+                .first()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let notice = if rest == "equip_sel" {
+                let it = RpgService::equip_item(&ctx.db, user_id, eid).await?;
+                format!("✅ **{}** sekarang terpasang!", it.name)
+            } else {
+                let (it, cost) = RpgService::upgrade_equipment(&ctx.db, user_id, eid).await?;
+                format!(
+                    "🔨 **{}** di-upgrade ke **+{}** (-{}🪙)!",
+                    it.name,
+                    it.upgrade_level,
+                    format_coins(cost)
+                )
+            };
+            let ch = RpgService::require_character(&ctx.db, user_id).await?;
+            let eq = RpgService::get_equipment(&ctx.db, user_id).await?;
+            let inv = RpgService::get_inventory(&ctx.db, user_id).await?;
+            ctx.respond(
+                interaction,
+                &v2_update(ecosystem_views::render_rpg_equipment_v2(
+                    &ch,
+                    &eq,
+                    &inv,
+                    Some(&notice),
+                )),
+            )
+            .await;
+            return Ok(true);
+        }
+        if rest == "skill_view" {
+            let ch = RpgService::require_character(&ctx.db, user_id).await?;
+            ctx.respond(
+                interaction,
+                &v2_update(ecosystem_views::render_rpg_skills_v2(&ch, None)),
+            )
+            .await;
+            return Ok(true);
+        }
+        if let Some(stat) = rest.strip_prefix("sp:") {
+            let ch = RpgService::allocate_skill_point(&ctx.db, user_id, stat).await?;
+            ctx.respond(
+                interaction,
+                &v2_update(ecosystem_views::render_rpg_skills_v2(
+                    &ch,
+                    Some(&format!("⚡ Skill Point dialokasikan ke **{stat}**!")),
+                )),
+            )
+            .await;
+            return Ok(true);
+        }
+    }
+
+    // Pet Actions
+    if let Some(rest) = cid.strip_prefix("eco:pet:") {
+        let notice = if rest == "catch" {
+            let p = PetService::catch_pet(&ctx.db, user_id).await?;
+            format!("🎉 Menangkap **{}** (`{}`)!", p.nickname, p.rarity)
+        } else if rest == "feed" {
+            let p = PetService::feed_pet(&ctx.db, user_id, None).await?;
+            let _ = QuestService::advance(&ctx.db, user_id, "d_feed_1", 1).await;
+            format!("🍖 **{}** diberi makan (+30 EXP)!", p.nickname)
+        } else if rest == "train" {
+            let (p, lvl) = PetService::train_pet(&ctx.db, user_id, None).await?;
+            if lvl {
+                format!("🏋️ **{}** naik ke **Level {}**!", p.nickname, p.level)
+            } else {
+                format!("🏋️ **{}** selesai latihan (+75 EXP)!", p.nickname)
+            }
+        } else if rest == "evolve" {
+            let p = PetService::evolve_pet(&ctx.db, user_id, None).await?;
+            format!("✨ **{}** berevolusi ke Stage {}!", p.nickname, p.evolution_stage)
+        } else if rest == "active" {
+            let pid: i64 = data
+                .values
+                .first()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let p = PetService::set_active_pet(&ctx.db, user_id, pid).await?;
+            format!("⭐ **{}** kini menjadi Active Pet!", p.nickname)
+        } else if let Some(mode) = rest.strip_prefix("battle:") {
+            let (won, log, coins, exp) = PetService::battle(&ctx.db, user_id, mode, None).await?;
+            let res = if won { "🏆 **MENANG!**" } else { "💨 **KALAH!**" };
+            format!("{res} (+{coins}🪙, +{exp} Pet EXP)\n{log}")
+        } else {
+            String::new()
+        };
+        let pets = PetService::list_pets(&ctx.db, user_id).await?;
+        let active = pets.first();
+        let notice_opt = if notice.is_empty() { None } else { Some(notice.as_str()) };
+        ctx.respond(
+            interaction,
+            &v2_update(ecosystem_views::render_pet_profile_v2(active, &pets, notice_opt)),
+        )
+        .await;
+        return Ok(true);
+    }
+
+    // Card & Gacha Actions
+    if let Some(rest) = cid.strip_prefix("eco:card:") {
+        let mut pulled_items = None;
+        let notice = if rest == "pack" {
+            let pulled = CardService::open_card_pack(&ctx.db, user_id).await?;
+            let _ = QuestService::advance(&ctx.db, user_id, "w_card_5", pulled.len() as i64).await;
+            pulled_items = Some(pulled);
+            "📦 Card Pack dibuka (3 Kartu)!".to_string()
+        } else if let Some(g_rest) = rest.strip_prefix("gacha:") {
+            let mut parts = g_rest.splitn(2, ':');
+            let banner = parts.next().unwrap_or("standard");
+            let count: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+            let (pulled, cost, pity) =
+                CardService::pull_gacha(&ctx.db, user_id, banner, count).await?;
+            let _ = QuestService::advance(&ctx.db, user_id, "w_card_5", pulled.len() as i64).await;
+            pulled_items = Some(pulled);
+            format!(
+                "✨ Gacha **{count}x** (`{banner}`) (-{}🪙) • Pity: **{pity}/50**",
+                format_coins(cost)
+            )
+        } else if rest == "battle" {
+            let (won, log, coins) = CardService::card_battle(&ctx.db, user_id).await?;
+            let res = if won { "🏆 **CARD BATTLE MENANG!**" } else { "💨 **KALAH!**" };
+            format!("{res} (+{coins}🪙)\n{log}")
+        } else {
+            String::new()
+        };
+        let cards = CardService::list_cards(&ctx.db, user_id).await?;
+        let album = CardService::album_stats(&ctx.db, user_id).await?;
+        ctx.respond(
+            interaction,
+            &v2_update(ecosystem_views::render_cards_v2(
+                &cards,
+                &album,
+                pulled_items.as_deref(),
+                if notice.is_empty() { None } else { Some(notice.as_str()) },
+            )),
+        )
+        .await;
+        return Ok(true);
+    }
+
+    // Guild & Guild War Actions
+    if cid == "eco:guild:deposit_modal" {
+        let modal = v2_modal(
+            "eco:modal:guild_deposit",
+            "Donasi ke Treasury Guild",
+            vec![(
+                "amount",
+                "Jumlah Coin yang ingin didonasikan",
+                Some("Contoh: 500"),
+                true,
+                1,
+                10,
+                TextInputStyle::Short,
+            )],
+        );
+        ctx.respond(interaction, &modal).await;
+        return Ok(true);
+    }
+    if let Some(rest) = cid.strip_prefix("eco:guild:") {
+        let notice = match rest {
+            "upgrade" => {
+                let (g, cost) = GuildService::upgrade_guild(&ctx.db, user_id).await?;
+                Some(format!("⬆️ Guild naik ke **Level {}** (-{}🪙 Treasury)!", g.level, format_coins(cost)))
+            }
+            "leave" => Some(GuildService::leave_guild(&ctx.db, user_id).await?),
+            "lb" => {
+                let lb = GuildService::leaderboard(&ctx.db).await?;
+                let txt = if lb.is_empty() {
+                    "Belum ada Guild terdaftar.".to_string()
+                } else {
+                    lb.iter()
+                        .enumerate()
+                        .map(|(i, g)| format!("**#{} [{}] {}** — War Score {} ({}W-{}L) • Lv.{}", i + 1, g.tag, g.name, g.war_score, g.war_wins, g.war_losses, g.level))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                ctx.respond(
+                    interaction,
+                    &v2_response(vec![v2_container(
+                        COLOR_PURPLE,
+                        vec![v2_text(format!("## 🏆 VEXORA Guild Ranking\n\n{txt}"))],
+                    )]),
+                )
+                .await;
+                return Ok(true);
+            }
+            _ => None,
+        };
+        let g_info = GuildService::get_user_guild(&ctx.db, user_id).await?;
+        let (mems, wars) = if let Some((g, _)) = &g_info {
+            (
+                GuildService::list_members(&ctx.db, g.id).await?,
+                GuildService::list_wars(&ctx.db, Some(g.id)).await?,
+            )
+        } else {
+            (vec![], vec![])
+        };
+        ctx.respond(
+            interaction,
+            &v2_update(ecosystem_views::render_guild_v2(
+                g_info.as_ref(),
+                &mems,
+                &wars,
+                notice.as_deref(),
+            )),
+        )
+        .await;
+        return Ok(true);
+    }
+    if let Some(rest) = cid.strip_prefix("eco:gw:") {
+        let mut parts = rest.splitn(2, ':');
+        let act = parts.next().unwrap_or("");
+        let wid: i64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let notice = if act == "accept" {
+            let w = GuildService::accept_guild_war(&ctx.db, user_id, wid).await?;
+            format!("⚔️ **Guild War #{}** telah dimulai! Seluruh member dapat klik **Serang Guild War**!", w.id)
+        } else {
+            let (w, pts) = GuildService::strike_guild_war(&ctx.db, user_id, wid).await?;
+            let _ = QuestService::advance(&ctx.db, user_id, "w_gw_1", 1).await;
+            ctx.cache.emit(RealtimeEvent::GuildWarUpdated {
+                war_id: w.id,
+                challenger_score: w.challenger_score,
+                defender_score: w.defender_score,
+            });
+            format!("⚔️ Seranganmu menyumbang **+{pts} poin**! Skor War: **{} vs {}** (Status: `{}`)", w.challenger_score, w.defender_score, w.status)
+        };
+        let g_info = GuildService::get_user_guild(&ctx.db, user_id).await?;
+        let (mems, wars) = if let Some((g, _)) = &g_info {
+            (
+                GuildService::list_members(&ctx.db, g.id).await?,
+                GuildService::list_wars(&ctx.db, Some(g.id)).await?,
+            )
+        } else {
+            (vec![], vec![])
+        };
+        ctx.respond(
+            interaction,
+            &v2_update(ecosystem_views::render_guild_v2(
+                g_info.as_ref(),
+                &mems,
+                &wars,
+                Some(&notice),
+            )),
+        )
+        .await;
+        return Ok(true);
+    }
+
+    // Tournament Actions
+    if let Some(rest) = cid.strip_prefix("eco:tour:") {
+        let mut parts = rest.splitn(2, ':');
+        let act = parts.next().unwrap_or("");
+        let tid: i64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let notice = match act {
+            "join" => {
+                TournamentService::join_tournament(&ctx.db, tid, user_id).await?;
+                let _ = QuestService::advance(&ctx.db, user_id, "w_tourney_3", 1).await;
+                "🎟️ Berhasil bergabung ke turnamen!".to_string()
+            }
+            "leave" => {
+                TournamentService::leave_tournament(&ctx.db, tid, user_id).await?;
+                "🚪 Kamu keluar dari turnamen.".to_string()
+            }
+            "start" => {
+                let t = TournamentService::get_tournament(&ctx.db, tid).await?;
+                if t.creator_id != user_id {
+                    return Err(VexoraError::UnauthorizedAction);
+                }
+                TournamentService::start_tournament(&ctx.db, tid).await?;
+                ctx.cache.emit(RealtimeEvent::TournamentUpdated {
+                    tournament_id: tid,
+                    status: "active".into(),
+                });
+                "🚀 Turnamen dimulai & bracket telah dibuat!".to_string()
+            }
+            "cancel" => {
+                let refunded = TournamentService::cancel_tournament(&ctx.db, tid, user_id).await?;
+                ctx.cache.emit(RealtimeEvent::TournamentUpdated {
+                    tournament_id: tid,
+                    status: "cancelled".into(),
+                });
+                format!("❌ Turnamen dibatalkan ({refunded} peserta di-refund).")
+            }
+            _ => String::new(),
+        };
+        let t = TournamentService::get_tournament(&ctx.db, tid).await?;
+        let players = TournamentService::list_players(&ctx.db, tid).await?;
+        let matches = TournamentService::list_matches(&ctx.db, tid).await?;
+        ctx.respond(
+            interaction,
+            &v2_update(ecosystem_views::render_tournament_v2(
+                &t,
+                &players,
+                &matches,
+                Some(&notice),
+            )),
+        )
+        .await;
+        return Ok(true);
+    }
+
+    // Marketplace Actions
+    if let Some(rest) = cid.strip_prefix("eco:mkt:") {
+        let notice = if rest == "buy_sel" {
+            let lid: i64 = data
+                .values
+                .first()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let mtx = MarketplaceService::buy_listing(&ctx.db, user_id, lid).await?;
+            ctx.cache.emit(RealtimeEvent::MarketUpdated {
+                action: "sold".into(),
+                listing_id: lid,
+                title: mtx.item_key.clone(),
+                price: mtx.price,
+            });
+            Some(format!("🛒 Berhasil membeli `{}` seharga **{}🪙**!", mtx.item_key, format_coins(mtx.price)))
+        } else {
+            None
+        };
+        let updated = ctx.db.get_player(user_id).await?;
+        let listings = MarketplaceService::browse(&ctx.db, None, None).await?;
+        let hist = MarketplaceService::market_history(&ctx.db, None).await?;
+        ctx.respond(
+            interaction,
+            &v2_update(ecosystem_views::render_marketplace_v2(
+                &listings,
+                &hist,
+                &updated,
+                notice.as_deref(),
+            )),
+        )
+        .await;
+        return Ok(true);
+    }
+
+    // Quests Actions
+    if let Some(rest) = cid.strip_prefix("eco:quest:") {
+        let (filter, notice) = if rest == "claim" {
+            let (cnt, coins, xp, bp) = QuestService::claim_all_completed(&ctx.db, user_id).await?;
+            (
+                "all",
+                Some(format!(
+                    "🎁 Berhasil klaim **{cnt} Quest** → **+{}🪙**, **+{xp} XP**, **+{bp} BP EXP**!",
+                    format_coins(coins)
+                )),
+            )
+        } else if rest == "reroll" {
+            let msg = QuestService::reroll_daily(&ctx.db, user_id).await?;
+            ("daily", Some(msg))
+        } else if let Some(f) = rest.strip_prefix("filter:") {
+            (f, None)
+        } else {
+            ("all", None)
+        };
+        let qs = QuestService::ensure_user_quests(&ctx.db, user_id).await?;
+        ctx.respond(
+            interaction,
+            &v2_update(ecosystem_views::render_quests_v2(&qs, filter, notice.as_deref())),
+        )
+        .await;
+        return Ok(true);
+    }
+
+    // Battle Pass Actions
+    if let Some(rest) = cid.strip_prefix("eco:bp:") {
+        let notice = if rest == "claim" {
+            let (cnt, coins, extras) = BattlePassService::claim_all_rewards(&ctx.db, user_id).await?;
+            let ex = if extras.is_empty() {
+                String::new()
+            } else {
+                format!(" + {}", extras.join(", "))
+            };
+            Some(format!("🎁 Mengklaim **{cnt} tier** → **+{}🪙**{ex}!", format_coins(coins)))
+        } else if rest == "unlock" {
+            BattlePassService::unlock_premium(&ctx.db, user_id).await?;
+            Some("👑 **Premium Battle Pass Season 1 aktif!**".into())
+        } else {
+            None
+        };
+        let bp = BattlePassService::get_or_create(&ctx.db, user_id).await?;
+        ctx.respond(
+            interaction,
+            &v2_update(ecosystem_views::render_battlepass_v2(&bp, notice.as_deref())),
+        )
+        .await;
+        return Ok(true);
+    }
+
+    // Seasonal Event Actions
+    if let Some(rest) = cid.strip_prefix("eco:ev:") {
+        let notice = if rest == "boss" {
+            let (ev, dmg, tokens, coins) = EventService::attack_event_boss(&ctx.db, user_id).await?;
+            ctx.cache.emit(RealtimeEvent::EventBossHit {
+                event_id: ev.id,
+                user_id: user_id.to_string(),
+                damage: dmg,
+                remaining_hp: ev.boss_hp,
+            });
+            Some(format!(
+                "⚔️ Serangan ke **{}** → **{} DMG**! (+{tokens} {}, +{coins}🪙)",
+                ev.boss_name, dmg, ev.currency_name
+            ))
+        } else if rest == "shop_sel" {
+            let item_id = data.values.first().map(String::as_str).unwrap_or("");
+            Some(EventService::buy_event_item(&ctx.db, user_id, item_id).await?)
+        } else {
+            None
+        };
+        let ev = EventService::get_active_event(&ctx.db).await?;
+        let (part, lb) = if let Some(e) = &ev {
+            (
+                Some(EventService::get_or_join_participant(&ctx.db, e.id, user_id).await?),
+                EventService::leaderboard(&ctx.db, e.id).await?,
+            )
+        } else {
+            (None, vec![])
+        };
+        ctx.respond(
+            interaction,
+            &v2_update(ecosystem_views::render_event_v2(
+                ev.as_ref(),
+                part.as_ref(),
+                &lb,
+                notice.as_deref(),
+            )),
+        )
+        .await;
+        return Ok(true);
+    }
+
+    // Prestige Confirmation Action
+    if cid == "eco:prestige:confirm" {
+        let hist_new = PrestigeService::perform_prestige(&ctx.db, user_id, true).await?;
+        let updated = ctx.db.get_player(user_id).await?;
+        let hist: Vec<crate::models::PrestigeHistory> = sqlx::query_as(
+            "SELECT * FROM prestige_history WHERE user_id = ? ORDER BY prestige_level DESC",
+        )
+        .bind(user_id)
+        .fetch_all(&ctx.db.pool)
+        .await?;
+        let lb = PrestigeService::leaderboard(&ctx.db).await?;
+        ctx.respond(
+            interaction,
+            &v2_update(ecosystem_views::render_prestige_v2(
+                &updated,
+                &hist,
+                &lb,
+                Some(&format!(
+                    "🔱 **PRESTIGE BERHASIL!** Naik ke **Prestige {}** • Title: `{}` • +{}🪙!",
+                    hist_new.prestige_level,
+                    hist_new.title_unlocked,
+                    format_coins(hist_new.bonus_coins)
+                )),
+            )),
+        )
+        .await;
+        return Ok(true);
+    }
+
+    // Quick Menu Navigation shortcuts for ecosystem
+    let comps = match cid {
+        "eco:nav:rpg" => match RpgService::get_character(&ctx.db, user_id).await? {
+            Some(ch) => {
+                let stats = RpgService::computed_stats(&ctx.db, &ch).await?;
+                ecosystem_views::render_rpg_profile_v2(&ch, &stats, None)
+            }
+            None => vec![v2_container(
+                COLOR_PURPLE,
+                vec![v2_text("## ⚔️ VEXORA RPG Adventure\nKamu belum punya karakter RPG! Jalankan `/rpg create name:<Nama> class:<Class>` untuk memulai petualanganmu.")],
+            )],
+        },
+        "eco:nav:pets" => {
+            let pets = PetService::list_pets(&ctx.db, user_id).await?;
+            ecosystem_views::render_pet_profile_v2(pets.first(), &pets, None)
+        }
+        "eco:nav:cards" => {
+            let cards = CardService::list_cards(&ctx.db, user_id).await?;
+            let album = CardService::album_stats(&ctx.db, user_id).await?;
+            ecosystem_views::render_cards_v2(&cards, &album, None, None)
+        }
+        "eco:nav:quests" => {
+            let qs = QuestService::ensure_user_quests(&ctx.db, user_id).await?;
+            ecosystem_views::render_quests_v2(&qs, "all", None)
+        }
+        "eco:nav:bp" => {
+            let bp = BattlePassService::get_or_create(&ctx.db, user_id).await?;
+            ecosystem_views::render_battlepass_v2(&bp, None)
+        }
+        "eco:nav:market" => {
+            let listings = MarketplaceService::browse(&ctx.db, None, None).await?;
+            let hist = MarketplaceService::market_history(&ctx.db, None).await?;
+            ecosystem_views::render_marketplace_v2(&listings, &hist, player, None)
+        }
+        "eco:nav:guild" => {
+            let g_info = GuildService::get_user_guild(&ctx.db, user_id).await?;
+            let (mems, wars) = if let Some((g, _)) = &g_info {
+                (
+                    GuildService::list_members(&ctx.db, g.id).await?,
+                    GuildService::list_wars(&ctx.db, Some(g.id)).await?,
+                )
+            } else {
+                (vec![], vec![])
+            };
+            ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &wars, None)
+        }
+        "eco:nav:event" => {
+            let ev = EventService::get_active_event(&ctx.db).await?;
+            let (part, lb) = if let Some(e) = &ev {
+                (
+                    Some(EventService::get_or_join_participant(&ctx.db, e.id, user_id).await?),
+                    EventService::leaderboard(&ctx.db, e.id).await?,
+                )
+            } else {
+                (None, vec![])
+            };
+            ecosystem_views::render_event_v2(ev.as_ref(), part.as_ref(), &lb, None)
+        }
+        _ => return Ok(false),
+    };
+    ctx.respond(interaction, &v2_update(comps)).await;
+    Ok(true)
+}
