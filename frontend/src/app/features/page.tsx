@@ -16,6 +16,7 @@ export default function FeaturesPage() {
     { cmd: "/guild create|join|invite|profile|members|upgrade|war", desc: "Komunitas Guild RBAC, Treasury, pengumuman & perang Guild War real-time." },
     { cmd: "/market browse|sell|buy|listings|history", desc: "Marketplace antar pemain anti double-buy dengan pajak 5% & auto-expiry." },
     { cmd: "/quest, /battlepass, /event, /achievement, /prestige", desc: "Daily/Weekly Quests, Battle Pass 20 Tiers, Event Boss musiman & Prestige." },
+    { cmd: "/support", desc: "Donasi QRIS (FAHPS) & link resmi Discord Support Server Vexora." },
   ] : [
     { cmd: "/help, /menu, /games", desc: "Help center, main interactive hub & 21 solo/multiplayer mini games." },
     { cmd: "/profile, /balance, /daily, /shop, /inventory, /stats", desc: "Full gaming profile card, wallet & bank economy, boosters & match statistics." },
@@ -26,6 +27,7 @@ export default function FeaturesPage() {
     { cmd: "/guild create|join|invite|profile|members|upgrade|war", desc: "RBAC Guild communities, Treasury vault, announcements, leveling & Guild Wars." },
     { cmd: "/market browse|sell|buy|listings|history", desc: "Atomic player marketplace preventing double-buys with 5% tax & auto-expiry." },
     { cmd: "/quest, /battlepass, /event, /achievement, /prestige", desc: "Daily/Weekly Quests, 20-Tier Battle Pass, Seasonal Boss Events & Prestige." },
+    { cmd: "/support", desc: "QRIS donation card & official Vexora Discord Support Server invite link." },
   ];
 
   const freeList = lang === "id" ? [

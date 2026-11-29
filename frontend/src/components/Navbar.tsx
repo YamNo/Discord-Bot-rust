@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { API_BASE, apiFetch } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { Compass, Gamepad2, Globe, LayoutDashboard, Menu, Sparkles, Trophy, X } from "lucide-react";
+import { Compass, Gamepad2, Globe, HeartHandshake, LayoutDashboard, Menu, Sparkles, Trophy, X } from "lucide-react";
 
 export function Navbar() {
   const pathname = usePathname();
@@ -28,6 +28,7 @@ export function Navbar() {
     { href: "/games", label: t.nav.games, icon: Gamepad2 },
     { href: "/leaderboard", label: t.nav.leaderboard, icon: Trophy },
     { href: "/features", label: t.nav.features, icon: Sparkles },
+    { href: "/support", label: t.nav.support, icon: HeartHandshake },
     { href: "/dashboard", label: t.nav.dashboard, icon: LayoutDashboard },
   ];
 

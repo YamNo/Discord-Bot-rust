@@ -1,14 +1,14 @@
-﻿use crate::models::{GameId, GameOutcome, GameRewardSummary};
+use crate::models::{GameId, GameOutcome, GameRewardSummary};
 use crate::utils::format_coins;
 use twilight_model::{
     channel::message::{
         EmojiReactionType, Embed, MessageFlags,
         component::{
-            Button, ButtonStyle, Component, SelectMenuOption, SelectMenuType,
-            SeparatorSpacingSize, TextInput, TextInputStyle, UnfurledMediaItem,
+            Button, ButtonStyle, Component, MediaGallery, MediaGalleryItem, SelectMenuOption,
+            SelectMenuType, SeparatorSpacingSize, TextInput, TextInputStyle, UnfurledMediaItem,
         },
     },
-    http::interaction::InteractionResponse,
+    http::{attachment::Attachment, interaction::InteractionResponse},
 };
 use twilight_util::builder::{
     embed::{EmbedBuilder, EmbedFooterBuilder},
@@ -69,6 +69,40 @@ pub fn v2_btn(
             .disabled(disabled)
             .build(),
     )
+}
+
+pub fn v2_link_btn(
+    url: impl Into<String>,
+    label: impl Into<String>,
+    emoji: Option<&str>,
+) -> Component {
+    let mut b = ButtonBuilder::new(ButtonStyle::Link)
+        .url(url)
+        .label(label);
+    if let Some(e) = emoji {
+        b = b.emoji(unicode_emoji(e));
+    }
+    Component::Button(b.build())
+}
+
+pub fn v2_media_gallery(items: Vec<(&str, Option<&str>)>) -> Component {
+    Component::MediaGallery(MediaGallery {
+        id: None,
+        items: items
+            .into_iter()
+            .map(|(url, desc)| MediaGalleryItem {
+                description: desc.map(ToString::to_string),
+                media: UnfurledMediaItem {
+                    content_type: None,
+                    height: None,
+                    proxy_url: None,
+                    url: url.to_string(),
+                    width: None,
+                },
+                spoiler: Some(false),
+            })
+            .collect(),
+    })
 }
 
 pub fn v2_btn_emoji(
@@ -207,11 +241,35 @@ pub fn v2_ephemeral(components: Vec<Component>) -> InteractionResponse {
         .build()
 }
 
+/// Builds a Components V2 interaction response with file attachments (`attachment://...`).
+pub fn v2_response_with_attachments(
+    components: Vec<Component>,
+    attachments: Vec<Attachment>,
+) -> InteractionResponse {
+    ChannelMessageBuilder::new()
+        .flags(MessageFlags::IS_COMPONENTS_V2)
+        .components(components)
+        .attachments(attachments)
+        .build()
+}
+
 /// Builds a Components V2 `UpdateMessage` response.
 pub fn v2_update(components: Vec<Component>) -> InteractionResponse {
     UpdateMessageBuilder::new()
         .flags(MessageFlags::IS_COMPONENTS_V2)
         .components(components)
+        .build()
+}
+
+/// Builds a Components V2 `UpdateMessage` response with file attachments.
+pub fn v2_update_with_attachments(
+    components: Vec<Component>,
+    attachments: Vec<Attachment>,
+) -> InteractionResponse {
+    UpdateMessageBuilder::new()
+        .flags(MessageFlags::IS_COMPONENTS_V2)
+        .components(components)
+        .attachments(attachments)
         .build()
 }
 

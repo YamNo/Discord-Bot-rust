@@ -6,7 +6,7 @@ import { useI18n } from "@/lib/i18n";
 export function Footer() {
   const { t } = useI18n();
   const supportUrl =
-    process.env.NEXT_PUBLIC_SUPPORT_URL || "https://discord.gg/vexora";
+    process.env.NEXT_PUBLIC_SUPPORT_URL || "https://discord.gg/Nu4a9ytera";
 
   return (
     <footer className="mt-16 border-t border-purple-500/20 bg-[#06050D]/90 py-10">
@@ -40,6 +40,9 @@ export function Footer() {
           </Link>
           <Link href="/dashboard" className="hover:text-purple-300">
             {t.footer.dashboard}
+          </Link>
+          <Link href="/support" className="hover:text-purple-300">
+            {t.footer.donate}
           </Link>
           <a
             href={supportUrl}

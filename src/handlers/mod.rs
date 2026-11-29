@@ -23,7 +23,8 @@ use crate::systems::{AntiSpamGuard, MultiplayerManager};
 use crate::utils::formatting::format_coins;
 use crate::utils::theme::{
     COLOR_BLUE, COLOR_PURPLE, COLOR_SUCCESS, v2_action_row, v2_btn, v2_container, v2_ephemeral,
-    v2_error_ephemeral, v2_modal, v2_response, v2_select_user, v2_text, v2_update,
+    v2_error_ephemeral, v2_modal, v2_response, v2_response_with_attachments, v2_select_user,
+    v2_text, v2_update, v2_update_with_attachments,
 };
 use crate::utils::validation::{MAX_TRANSFER_AMOUNT, normalize_room_code, parse_positive_amount};
 use rand::RngExt;
@@ -270,6 +271,18 @@ async fn handle_component_interaction(
 
     // 2. Navigation Buttons
     if let Some(target) = cid.strip_prefix("nav:") {
+        if target == "support" {
+            let (discord_url, web_url) = views::support_urls();
+            let comps = views::render_support_v2(&discord_url, &web_url);
+            let atts = vec![views::support_qris_attachment()];
+            let resp = if message_is_v2(interaction) {
+                v2_update_with_attachments(comps, atts)
+            } else {
+                v2_response_with_attachments(comps, atts)
+            };
+            ctx.respond(interaction, &resp).await;
+            return Ok(());
+        }
         let comps = match target {
             "menu" => views::render_main_menu_v2(&player),
             "games" => views::render_games_launcher_v2(None),

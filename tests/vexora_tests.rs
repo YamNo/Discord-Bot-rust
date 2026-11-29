@@ -51,6 +51,7 @@ async fn test_all_11_commands_registered_and_valid() {
         "inventory",
         "stats",
         "achievements",
+        "support",
         "rpg",
         "pet",
         "card",
@@ -888,6 +889,39 @@ async fn test_axum_backend_auth_security_and_public_api() {
     let stats_json: serde_json::Value = serde_json::from_slice(&cors_bytes).unwrap();
     assert_eq!(stats_json["total_players"], 2);
 
+    // Public support & QRIS asset endpoints work without auth
+    let (st_sup, sup_json) = call_app(
+        &mut app,
+        Request::builder().uri("/api/public/support").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(st_sup, StatusCode::OK);
+    assert_eq!(sup_json["merchant"], "FAHPS");
+    assert_eq!(sup_json["nmid"], "ID1026576996890");
+    assert_eq!(sup_json["qris_path"], "/assets/qris.png");
+
+    std::future::poll_fn(|cx| {
+        <axum::Router as Service<Request<Body>>>::poll_ready(&mut app, cx)
+    })
+    .await
+    .unwrap();
+    let qris_resp = <axum::Router as Service<Request<Body>>>::call(
+        &mut app,
+        Request::builder().uri("/assets/qris.png").body(Body::empty()).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(qris_resp.status(), StatusCode::OK);
+    assert_eq!(
+        qris_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    let qris_bytes = to_bytes(qris_resp.into_body(), 1024 * 1024).await.unwrap();
+    assert_eq!(qris_bytes.len(), views::QRIS_PNG.len());
+
     // Protected route rejects unauthenticated access with 401
     let (st_unauth, _) = call_app(
         &mut app,
@@ -1028,6 +1062,11 @@ async fn test_no_duplicate_custom_ids_across_all_views_and_games() {
         .unwrap();
     assert_unique_v2("achievements_p0", &views::render_achievements_v2(&achs, 0, None));
     assert_unique_v2("mp_hub", &views::render_multiplayer_hub_v2(None));
+    assert_unique_v2(
+        "support_qris",
+        &views::render_support_v2("https://discord.gg/Nu4a9ytera", "https://vxora.my.id/support"),
+    );
+    assert_eq!(views::support_qris_attachment().filename, "qris.png");
 
     // Ecosystem Views
     let ch = RpgService::create_character(&db, "v1", "Aegis", RpgClass::Paladin)

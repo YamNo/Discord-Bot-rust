@@ -12,7 +12,8 @@ use crate::rpg::RpgBattleManager;
 use crate::systems::MultiplayerManager;
 use crate::utils::formatting::format_coins;
 use crate::utils::theme::{
-    COLOR_BLUE, COLOR_SUCCESS, v2_container, v2_ephemeral, v2_response, v2_text,
+    COLOR_BLUE, COLOR_SUCCESS, v2_container, v2_ephemeral, v2_response,
+    v2_response_with_attachments, v2_text,
 };
 use crate::utils::validation::validate_wager;
 use twilight_model::{
@@ -212,6 +213,12 @@ pub fn build_commands() -> Vec<Command> {
         CommandBuilder::new(
             "achievements",
             "Lihat daftar Achievement Badges, progres & klaim hadiah",
+            CommandType::ChatInput,
+        )
+        .build(),
+        CommandBuilder::new(
+            "support",
+            "Donasi via QRIS & link Discord Support Server Vexora",
             CommandType::ChatInput,
         )
         .build(),
@@ -446,6 +453,14 @@ pub async fn handle_slash_command(
             let _ = LevelingService::evaluate_achievements(db, &actor_id).await?;
             let statuses = LevelingService::get_achievement_statuses(db, &actor_id).await?;
             Ok(v2_response(views::render_achievements_v2(&statuses, 0, None)))
+        }
+
+        "support" => {
+            let (discord_url, web_url) = views::support_urls();
+            Ok(v2_response_with_attachments(
+                views::render_support_v2(&discord_url, &web_url),
+                vec![views::support_qris_attachment()],
+            ))
         }
 
         other => Ok(v2_ephemeral(vec![v2_container(

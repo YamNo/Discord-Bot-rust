@@ -263,6 +263,31 @@ async fn health_check() -> Json<serde_json::Value> {
     }))
 }
 
+async fn qris_image() -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        crate::commands::views::QRIS_PNG,
+    )
+        .into_response()
+}
+
+async fn public_support(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let (discord_url, _) = crate::commands::views::support_urls();
+    let frontend = state.frontend_url.trim_end_matches('/');
+    Json(serde_json::json!({
+        "discord_invite": discord_url,
+        "web_support_url": format!("{frontend}/support"),
+        "qris_path": "/assets/qris.png",
+        "merchant": "FAHPS",
+        "nmid": "ID1026576996890",
+        "terminal": "A01",
+    }))
+}
+
 pub fn build_router(state: AppState) -> Router {
     let mut origin_values: Vec<HeaderValue> = Vec::new();
     let default_origins = [
@@ -293,6 +318,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(api_root))
         .route("/health", get(health_check))
+        .route("/assets/qris.png", get(qris_image))
         .route("/ws", get(ws_handler))
         // Auth & Discord OAuth2
         .route("/api/auth/login", get(auth::oauth_login))
@@ -302,6 +328,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/auth/me", get(auth::auth_me))
         // Public Website Data
         .route("/api/public/stats", get(routes::public_stats))
+        .route("/api/public/support", get(public_support))
         .route("/api/public/games", get(routes::public_games))
         .route("/api/public/leaderboard", get(routes::public_leaderboard))
         .route("/api/public/events", get(routes::public_events))

@@ -10,15 +10,38 @@ use crate::utils::formatting::{
 use crate::utils::now_unix;
 use crate::utils::theme::{
     COLOR_BLUE, COLOR_CYAN, COLOR_GOLD, COLOR_PURPLE, COLOR_SUCCESS, embed_response, vexora_embed,
-    v2_action_row, v2_btn, v2_container, v2_divider, v2_raw_btn, v2_section_btn, v2_section_thumb,
-    v2_select_option, v2_select_text, v2_select_user, v2_text,
+    v2_action_row, v2_btn, v2_container, v2_divider, v2_link_btn, v2_media_gallery, v2_raw_btn,
+    v2_section_btn, v2_section_thumb, v2_select_option, v2_select_text, v2_select_user, v2_text,
 };
 use twilight_model::{
     channel::message::component::{ButtonStyle, Component},
-    http::interaction::InteractionResponse,
+    http::{attachment::Attachment, interaction::InteractionResponse},
 };
 
 pub const DEFAULT_AVATAR_URL: &str = "https://cdn.discordapp.com/embed/avatars/1.png";
+pub const DEFAULT_SUPPORT_DISCORD_URL: &str = "https://discord.gg/Nu4a9ytera";
+pub const DEFAULT_WEB_SUPPORT_URL: &str = "https://vxora.my.id/support";
+pub const QRIS_PNG: &[u8] = include_bytes!("../../public/qris.png");
+
+/// Returns `(support_discord_url, web_support_url)` from env with safe production defaults.
+pub fn support_urls() -> (String, String) {
+    let discord_url = std::env::var("SUPPORT_DISCORD_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_SUPPORT_DISCORD_URL.to_string());
+    let web_url = std::env::var("FRONTEND_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|u| format!("{}/support", u.trim_end_matches('/')))
+        .unwrap_or_else(|| DEFAULT_WEB_SUPPORT_URL.to_string());
+    (discord_url, web_url)
+}
+
+pub fn support_qris_attachment() -> Attachment {
+    let mut att = Attachment::from_bytes("qris.png".to_string(), QRIS_PNG.to_vec(), 1);
+    att.description = Some("QRIS Donasi VEXORA — FAHPS (NMID: ID1026576996890)".to_string());
+    att
+}
 
 // ============================================================================
 // /help — Modern Dark-Mode Embed + Interactive Topic Select Menu
@@ -67,12 +90,13 @@ pub fn render_help(topic: &str) -> InteractionResponse {
             "⚡ Vexora Gaming OS — Pusat Bantuan",
             "Selamat datang di **Vexora**, bot gaming Discord modern bertema **Dark Cyber** dengan **21 Mini Games**, **Economy**, **Leveling**, dan **Multiplayer**!\n\n\
              **Daftar Slash Commands:**\n\
-             `/menu` • `/games` • `/profile` • `/leaderboard` • `/daily` • `/balance` • `/shop` • `/inventory` • `/stats` • `/achievements` • `/help`\n\n\
+             `/menu` • `/games` • `/profile` • `/leaderboard` • `/daily` • `/balance` • `/shop` • `/inventory` • `/stats` • `/achievements` • `/support` • `/help`\n\n\
              Pilih topik di menu dropdown di bawah untuk melihat detail setiap sistem.",
             COLOR_BLUE,
         ),
     };
 
+    let (support_discord, _) = support_urls();
     let embed = vexora_embed(title, desc, color);
     let select = v2_action_row(vec![v2_select_text(
         "help:topic",
@@ -89,7 +113,8 @@ pub fn render_help(topic: &str) -> InteractionResponse {
     let nav = v2_action_row(vec![
         v2_btn("nav:menu", "🏠 Main Hub", ButtonStyle::Primary, false),
         v2_btn("nav:games", "🎮 Game Launcher", ButtonStyle::Success, false),
-        v2_btn("nav:leaderboard", "🏆 Leaderboard", ButtonStyle::Secondary, false),
+        v2_btn("nav:support", "💖 Donasi & Support", ButtonStyle::Secondary, false),
+        v2_link_btn(&support_discord, "💬 Support Server", None),
     ]);
 
     embed_response(vec![embed], vec![select, nav], false)
@@ -153,6 +178,37 @@ pub fn render_main_menu_v2(player: &Player) -> Vec<Component> {
                 v2_btn("eco:nav:bp", "🎫 Battle Pass", ButtonStyle::Secondary, false),
                 v2_btn("eco:nav:event", "🎉 Events", ButtonStyle::Secondary, false),
                 v2_btn("nav:achievements", "🏅 Achievements", ButtonStyle::Secondary, false),
+                v2_btn("nav:support", "💖 Support", ButtonStyle::Success, false),
+            ]),
+        ],
+    )]
+}
+
+/// Renders /support Components V2 card with QRIS image (`attachment://qris.png`) and Discord Support links.
+pub fn render_support_v2(support_discord_url: &str, web_support_url: &str) -> Vec<Component> {
+    vec![v2_container(
+        COLOR_PURPLE,
+        vec![
+            v2_text("## 💖 Donasi & Support VEXORA"),
+            v2_divider(),
+            v2_text(format!(
+                "Dukung pengembangan & operasional server **VEXORA** (Powered by **Nusa Studios**)!\n\n\
+                 **🎁 Donasi via QRIS (Semua E-Wallet & M-Banking):**\n\
+                 • Merchant: **FAHPS** (`A01`)\n\
+                 • NMID: `ID1026576996890`\n\
+                 • Scan QRIS di bawah lewat **GoPay, OVO, DANA, ShopeePay, BCA, Mandiri, BRI**, atau aplikasi pembayaran berlogo QRIS lainnya.\n\n\
+                 **💬 Support Server & Web:**\n\
+                 • Discord Support: {support_discord_url}\n\
+                 • Web Donasi & QRIS: {web_support_url}"
+            )),
+            v2_media_gallery(vec![(
+                "attachment://qris.png",
+                Some("QRIS Donasi VEXORA — FAHPS (NMID: ID1026576996890)"),
+            )]),
+            v2_action_row(vec![
+                v2_link_btn(support_discord_url, "💬 Join Support Discord", None),
+                v2_link_btn(web_support_url, "🌐 Web Support & QRIS", None),
+                v2_btn("nav:menu", "🏠 Main Hub", ButtonStyle::Secondary, false),
             ]),
         ],
     )]
