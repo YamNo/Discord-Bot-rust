@@ -150,13 +150,13 @@ impl CacheService {
         }
     }
 
-    /// Stores a one-time OAuth2 CSRF state token for 10 minutes.
+    /// Stores a one-time OAuth2 CSRF state token for 30 minutes.
     pub fn store_csrf(&self, state: &str) {
         let now = now_unix();
         if self.csrf_states.len() > 1000 {
-            self.csrf_states.retain(|_, exp| *exp > now);
+            self.csrf_states.retain(|_, exp| exp.abs() > now);
         }
-        self.csrf_states.insert(state.to_string(), now + 600);
+        self.csrf_states.insert(state.to_string(), now + 1800);
     }
 
     pub fn should_sync_player(&self, user_id: &str) -> bool {
@@ -183,9 +183,28 @@ impl CacheService {
     /// Consumes a one-time OAuth2 CSRF state token (prevents replay/CSRF).
     pub fn consume_csrf(&self, state: &str) -> bool {
         let now = now_unix();
-        match self.csrf_states.remove(state) {
-            Some((_, exp)) => exp > now,
-            None => false,
+        if let Some(mut entry) = self.csrf_states.get_mut(state) {
+            let exp = *entry;
+            if exp > now {
+                // Negative expiry acts as a single-use tombstone during the state window.
+                *entry = -(now + 1800);
+                return true;
+            }
+            return false;
+        }
+        false
+    }
+
+    /// Marks an HMAC-cookie-verified OAuth2 state as used once when server memory lacked it.
+    pub fn try_mark_csrf_cookie_consumed(&self, state: &str) -> bool {
+        use dashmap::mapref::entry::Entry;
+        let now = now_unix();
+        match self.csrf_states.entry(state.to_string()) {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(v) => {
+                v.insert(-(now + 1800));
+                true
+            }
         }
     }
 }

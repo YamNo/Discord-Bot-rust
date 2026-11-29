@@ -85,8 +85,16 @@ export default function DashboardPage() {
   }, [auth?.authenticated, notify]);
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const authErr = params.get("auth_error");
+      if (authErr) {
+        notify(false, authErr);
+        window.history.replaceState({}, "", window.location.pathname);
+      }
+    }
     loadAuth();
-  }, [loadAuth]);
+  }, [loadAuth, notify]);
 
   useEffect(() => {
     loadTabData();
@@ -114,6 +122,7 @@ export default function DashboardPage() {
   if (!auth.authenticated) {
     return (
       <div className="mx-auto max-w-xl px-4 py-16">
+        <ActionNotice notice={notice} onClear={() => setNotice(null)} />
         <div className="glass-panel rounded-3xl p-8 text-center">
           <img
             src="/VEXORA_Profile_Fit.png"

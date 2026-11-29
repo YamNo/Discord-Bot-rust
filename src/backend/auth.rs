@@ -16,6 +16,8 @@ type HmacSha256 = Hmac<Sha256>;
 
 pub const SESSION_COOKIE_NAME: &str = "vexora_session";
 const SESSION_TTL_SECS: i64 = 7 * 86_400;
+const OAUTH_STATE_COOKIE_NAME: &str = "vexora_oauth_state";
+const OAUTH_STATE_TTL_SECS: i64 = 1800;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionUser {
@@ -57,6 +59,20 @@ pub fn verify_session(secret: &[u8], token: &str) -> Option<SessionUser> {
     Some(user)
 }
 
+fn extract_cookie_from_headers(headers: &HeaderMap, name: &str) -> Option<String> {
+    let prefix = format!("{name}=");
+    let cookie_hdr = headers.get(header::COOKIE).and_then(|v| v.to_str().ok())?;
+    for part in cookie_hdr.split(';') {
+        let trimmed = part.trim();
+        if let Some(val) = trimmed.strip_prefix(&prefix) {
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn extract_token_from_headers(headers: &HeaderMap) -> Option<String> {
     if let Some(auth) = headers
         .get(header::AUTHORIZATION)
@@ -68,17 +84,75 @@ fn extract_token_from_headers(headers: &HeaderMap) -> Option<String> {
             return Some(trimmed.to_string());
         }
     }
-    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
-        for part in cookie_hdr.split(';') {
-            let trimmed = part.trim();
-            if let Some(val) = trimmed.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")) {
-                if !val.is_empty() {
-                    return Some(val.to_string());
-                }
-            }
-        }
+    extract_cookie_from_headers(headers, SESSION_COOKIE_NAME)
+}
+
+fn sign_oauth_state(secret: &[u8], csrf: &str, exp: i64) -> Result<String, ApiError> {
+    let payload = format!("{csrf}.{exp}");
+    let mut mac = HmacSha256::new_from_slice(secret)
+        .map_err(|e| ApiError::internal(format!("HMAC init failed: {e}")))?;
+    mac.update(payload.as_bytes());
+    let sig_hex = hex::encode(mac.finalize().into_bytes());
+    Ok(format!("{payload}.{sig_hex}"))
+}
+
+fn verify_oauth_state_cookie(secret: &[u8], headers: &HeaderMap, expected_csrf: &str) -> bool {
+    let Some(raw) = extract_cookie_from_headers(headers, OAUTH_STATE_COOKIE_NAME) else {
+        return false;
+    };
+    let mut parts = raw.splitn(3, '.');
+    let (Some(csrf), Some(exp_str), Some(sig_hex)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if csrf != expected_csrf {
+        return false;
     }
-    None
+    let Ok(exp) = exp_str.parse::<i64>() else {
+        return false;
+    };
+    if exp <= now_unix() {
+        return false;
+    }
+    let Ok(sig_bytes) = hex::decode(sig_hex) else {
+        return false;
+    };
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
+        return false;
+    };
+    mac.update(format!("{csrf}.{exp_str}").as_bytes());
+    mac.verify_slice(&sig_bytes).is_ok()
+}
+
+fn oauth_cookie_attrs(state: &AppState) -> &'static str {
+    if state.discord_redirect_uri.starts_with("https://")
+        || state.frontend_url.starts_with("https://")
+    {
+        "HttpOnly; Secure; SameSite=Lax; Path=/"
+    } else {
+        "HttpOnly; SameSite=Lax; Path=/"
+    }
+}
+
+fn clear_oauth_state_cookie(resp: &mut Response, state: &AppState) {
+    let clear = format!(
+        "{OAUTH_STATE_COOKIE_NAME}=; {}; Max-Age=0",
+        oauth_cookie_attrs(state)
+    );
+    if let Ok(hv) = header::HeaderValue::from_str(&clear) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+}
+
+fn redirect_auth_error(state: &AppState, msg: &str) -> Response {
+    tracing::warn!(error = %msg, "Discord OAuth2 callback error");
+    let target = format!(
+        "{}/dashboard?auth_error={}",
+        state.frontend_url.trim_end_matches('/'),
+        urlencoding_minimal(msg)
+    );
+    let mut resp = Redirect::temporary(&target).into_response();
+    clear_oauth_state_cookie(&mut resp, state);
+    resp
 }
 
 impl<S> FromRequestParts<S> for AuthUser
@@ -143,6 +217,8 @@ pub async fn oauth_login(
 
     let csrf = random_state_token();
     state.cache.store_csrf(&csrf);
+    let signed_cookie = sign_oauth_state(&state.session_secret, &csrf, now_unix() + OAUTH_STATE_TTL_SECS)?;
+    tracing::info!(state_prefix = %&csrf[..8], "Discord OAuth2 login initiated");
 
     let url = format!(
         "https://discord.com/api/oauth2/authorize?client_id={}&redirect_uri={}&response_type=code&scope=identify%20guilds&state={}",
@@ -151,10 +227,19 @@ pub async fn oauth_login(
         urlencoding_minimal(&csrf),
     );
 
-    if q.json.unwrap_or(false) {
-        return Ok(Json(serde_json::json!({ "url": url, "state": csrf })).into_response());
+    let mut resp = if q.json.unwrap_or(false) {
+        Json(serde_json::json!({ "url": url, "state": csrf })).into_response()
+    } else {
+        Redirect::temporary(&url).into_response()
+    };
+    let oauth_cookie = format!(
+        "{OAUTH_STATE_COOKIE_NAME}={signed_cookie}; {}; Max-Age={OAUTH_STATE_TTL_SECS}",
+        oauth_cookie_attrs(&state)
+    );
+    if let Ok(hv) = header::HeaderValue::from_str(&oauth_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
     }
-    Ok(Redirect::temporary(&url).into_response())
+    Ok(resp)
 }
 
 #[derive(Deserialize)]
@@ -189,39 +274,37 @@ pub struct DiscordGuildSummary {
 
 pub async fn oauth_callback(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<OAuthCallbackQuery>,
 ) -> Result<Response, ApiError> {
     if let Some(err) = q.error {
-        return Ok(Redirect::temporary(&format!(
-            "{}/dashboard?auth_error={}",
-            state.frontend_url.trim_end_matches('/'),
-            urlencoding_minimal(&err)
-        ))
-        .into_response());
+        return Ok(redirect_auth_error(&state, &format!("Discord OAuth dibatalkan: {err}")));
     }
-    let code = q
-        .code
-        .filter(|c| !c.is_empty())
-        .ok_or_else(|| ApiError::bad_request("Parameter OAuth `code` tidak ditemukan."))?;
-    let csrf_state = q
-        .state
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiError::bad_request("Parameter OAuth `state` tidak ditemukan."))?;
+    let Some(code) = q.code.filter(|c| !c.is_empty()) else {
+        return Ok(redirect_auth_error(&state, "Parameter OAuth code tidak ditemukan."));
+    };
+    let Some(csrf_state) = q.state.filter(|s| !s.is_empty()) else {
+        return Ok(redirect_auth_error(&state, "Parameter OAuth state tidak ditemukan."));
+    };
 
-    if !state.cache.consume_csrf(&csrf_state) {
-        return Err(ApiError::forbidden(
-            "CSRF OAuth state tidak valid atau sudah digunakan.",
+    let csrf_valid = state.cache.consume_csrf(&csrf_state)
+        || (verify_oauth_state_cookie(&state.session_secret, &headers, &csrf_state)
+            && state.cache.try_mark_csrf_cookie_consumed(&csrf_state));
+    if !csrf_valid {
+        return Ok(redirect_auth_error(
+            &state,
+            "Sesi login kedaluwarsa atau halaman callback dimuat ulang. Silakan klik Login lagi.",
         ));
     }
 
-    let client_id = state.discord_client_id.clone().ok_or_else(|| {
-        ApiError::service_unavailable("DISCORD_APPLICATION_ID belum dikonfigurasi.")
-    })?;
-    let client_secret = state.discord_client_secret.clone().ok_or_else(|| {
-        ApiError::service_unavailable("DISCORD_CLIENT_SECRET belum dikonfigurasi.")
-    })?;
+    let Some(client_id) = state.discord_client_id.clone() else {
+        return Ok(redirect_auth_error(&state, "DISCORD_APPLICATION_ID belum dikonfigurasi."));
+    };
+    let Some(client_secret) = state.discord_client_secret.clone() else {
+        return Ok(redirect_auth_error(&state, "DISCORD_CLIENT_SECRET belum dikonfigurasi."));
+    };
 
-    let token_res = state
+    let token_res = match state
         .http_client
         .post("https://discord.com/api/v10/oauth2/token")
         .form(&[
@@ -233,28 +316,59 @@ pub async fn oauth_callback(
         ])
         .send()
         .await
-        .map_err(|e| ApiError::internal(format!("Gagal menukar token Discord OAuth2: {e}")))?;
+    {
+        Ok(res) => res,
+        Err(e) => {
+            return Ok(redirect_auth_error(
+                &state,
+                &format!("Gagal menghubungi Discord OAuth2: {e}"),
+            ));
+        }
+    };
 
     if !token_res.status().is_success() {
-        return Err(ApiError::unauthorized(
-            "Discord OAuth2 menolak authorization code.",
+        let status = token_res.status();
+        let body = token_res.text().await.unwrap_or_default();
+        tracing::warn!(status = %status, body = %body, "Discord OAuth2 token exchange rejected");
+        return Ok(redirect_auth_error(
+            &state,
+            "Kode login Discord tidak valid atau sudah kedaluwarsa. Silakan login ulang.",
         ));
     }
-    let token_body: DiscordTokenResp = token_res
-        .json()
-        .await
-        .map_err(|e| ApiError::internal(format!("Respon token Discord tidak valid: {e}")))?;
+    let token_body: DiscordTokenResp = match token_res.json().await {
+        Ok(t) => t,
+        Err(e) => {
+            return Ok(redirect_auth_error(
+                &state,
+                &format!("Respon token Discord tidak valid: {e}"),
+            ));
+        }
+    };
 
-    let me: DiscordMeResp = state
+    let me_res = match state
         .http_client
         .get("https://discord.com/api/v10/users/@me")
         .bearer_auth(&token_body.access_token)
         .send()
         .await
-        .map_err(|e| ApiError::internal(format!("Gagal mengambil profil Discord: {e}")))?
-        .json()
-        .await
-        .map_err(|e| ApiError::internal(format!("Format profil Discord tidak valid: {e}")))?;
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return Ok(redirect_auth_error(
+                &state,
+                &format!("Gagal mengambil profil Discord: {e}"),
+            ));
+        }
+    };
+    let me: DiscordMeResp = match me_res.json().await {
+        Ok(m) => m,
+        Err(e) => {
+            return Ok(redirect_auth_error(
+                &state,
+                &format!("Format profil Discord tidak valid: {e}"),
+            ));
+        }
+    };
 
     let guilds: Vec<DiscordGuildSummary> = match state
         .http_client
@@ -316,6 +430,7 @@ pub async fn oauth_callback(
         avatar: avatar_url,
         exp: now + SESSION_TTL_SECS,
     };
+    tracing::info!(user_id = %session.user_id, "Discord OAuth2 login berhasil");
     let cookie_val = sign_session(&state.session_secret, &session)?;
     let set_cookie = format!(
         "{SESSION_COOKIE_NAME}={cookie_val}; {}; Max-Age={SESSION_TTL_SECS}",
@@ -325,8 +440,9 @@ pub async fn oauth_callback(
     let redirect_target = format!("{}/dashboard", state.frontend_url.trim_end_matches('/'));
     let mut resp = Redirect::temporary(&redirect_target).into_response();
     if let Ok(hv) = header::HeaderValue::from_str(&set_cookie) {
-        resp.headers_mut().insert(header::SET_COOKIE, hv);
+        resp.headers_mut().append(header::SET_COOKIE, hv);
     }
+    clear_oauth_state_cookie(&mut resp, &state);
     Ok(resp)
 }
 
@@ -495,4 +611,90 @@ fn urlencoding_minimal(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::CacheService;
+    use crate::database::Database;
+    use dashmap::DashMap;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    #[test]
+    fn test_signed_oauth_state_cookie_roundtrip() {
+        let secret = b"test_secret_at_least_16_bytes";
+        let csrf = "abc123state";
+        let signed = sign_oauth_state(secret, csrf, now_unix() + 300).unwrap();
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            header::HeaderValue::from_str(&format!("{OAUTH_STATE_COOKIE_NAME}={signed}")).unwrap(),
+        );
+        assert!(verify_oauth_state_cookie(secret, &headers, csrf));
+        assert!(!verify_oauth_state_cookie(secret, &headers, "wrong_state"));
+
+        let expired = sign_oauth_state(secret, csrf, now_unix() - 10).unwrap();
+        let mut expired_hdrs = HeaderMap::new();
+        expired_hdrs.insert(
+            header::COOKIE,
+            header::HeaderValue::from_str(&format!("{OAUTH_STATE_COOKIE_NAME}={expired}")).unwrap(),
+        );
+        assert!(!verify_oauth_state_cookie(secret, &expired_hdrs, csrf));
+    }
+
+    #[tokio::test]
+    async fn test_oauth_csrf_replay_and_error_redirect() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let cache = CacheService::connect(None).await;
+        cache.store_csrf("s1");
+        assert!(cache.consume_csrf("s1"));
+        assert!(!cache.consume_csrf("s1"));
+        assert!(!cache.try_mark_csrf_cookie_consumed("s1"));
+
+        // Simulates restart recovery via signed cookie once
+        assert!(cache.try_mark_csrf_cookie_consumed("s_restarted"));
+        assert!(!cache.try_mark_csrf_cookie_consumed("s_restarted"));
+
+        let db = Database::connect_and_migrate("sqlite::memory:").await.unwrap();
+        let state = AppState {
+            db,
+            cache,
+            http_client: reqwest::Client::new(),
+            session_secret: Arc::new(b"test_secret_at_least_16_bytes".to_vec()),
+            discord_client_id: Some("12345".into()),
+            discord_client_secret: Some("secret".into()),
+            discord_redirect_uri: "https://api.vxora.my.id/api/auth/callback".into(),
+            frontend_url: "https://vxora.my.id".into(),
+            cors_origins: Arc::new(vec![]),
+            admin_ids: Arc::new(HashSet::new()),
+            backup_webhook_url: None,
+            dev_auth_enabled: false,
+            started_at: Instant::now(),
+            rate_limits: Arc::new(DashMap::new()),
+        };
+
+        let resp = oauth_callback(
+            State(state),
+            HeaderMap::new(),
+            Query(OAuthCallbackQuery {
+                code: Some("dummy_code".into()),
+                state: Some("missing_state".into()),
+                error: None,
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+        let loc = resp
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(loc.starts_with("https://vxora.my.id/dashboard?auth_error="));
+    }
 }
