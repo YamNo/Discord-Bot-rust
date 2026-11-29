@@ -140,7 +140,6 @@ pub fn render_main_menu_v2(player: &Player) -> Vec<Component> {
                 v2_btn("econ:daily", "🎁 Claim Daily", ButtonStyle::Success, false),
                 v2_btn("nav:shop", "🛒 Shop", ButtonStyle::Secondary, false),
                 v2_btn("nav:inventory", "🎒 Inventory", ButtonStyle::Secondary, false),
-                v2_btn("nav:achievements", "🏅 Achievements", ButtonStyle::Secondary, false),
             ]),
             v2_action_row(vec![
                 v2_btn("eco:nav:rpg", "⚔️ RPG", ButtonStyle::Primary, false),
@@ -153,6 +152,7 @@ pub fn render_main_menu_v2(player: &Player) -> Vec<Component> {
                 v2_btn("eco:nav:quests", "📜 Quests", ButtonStyle::Success, false),
                 v2_btn("eco:nav:bp", "🎫 Battle Pass", ButtonStyle::Secondary, false),
                 v2_btn("eco:nav:event", "🎉 Events", ButtonStyle::Secondary, false),
+                v2_btn("nav:achievements", "🏅 Achievements", ButtonStyle::Secondary, false),
             ]),
         ],
     )]

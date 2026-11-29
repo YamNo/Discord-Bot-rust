@@ -2,6 +2,7 @@ pub mod ecosystem_cmds;
 pub mod ecosystem_views;
 pub mod views;
 
+use crate::cache::CacheService;
 use crate::database::Database;
 use crate::economy::EconomyService;
 use crate::games::{launch_solo_game, render_session, session::PlayerInfo};
@@ -271,6 +272,7 @@ fn opt_user<'a>(data: &'a CommandData, name: &str) -> Option<&'a User> {
 
 pub async fn handle_slash_command(
     db: &Database,
+    cache: &CacheService,
     games: &GameManager,
     mp: &MultiplayerManager,
     rpg_mgr: &RpgBattleManager,
@@ -285,7 +287,7 @@ pub async fn handle_slash_command(
     let actor_avatar = user_avatar_url(actor);
 
     let player = db
-        .ensure_player(&actor_id, &actor.name, &actor_display, Some(&actor_avatar))
+        .ensure_player_cached(cache, &actor_id, &actor.name, &actor_display, Some(&actor_avatar))
         .await?;
 
     if let Some(eco_resp) =

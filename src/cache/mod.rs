@@ -69,13 +69,21 @@ impl CacheService {
         let mut redis_conn = None;
         if let Some(url) = redis_url.filter(|u| !u.trim().is_empty()) {
             match redis::Client::open(url) {
-                Ok(client) => match ConnectionManager::new(client).await {
-                    Ok(mgr) => {
+                Ok(client) => match tokio::time::timeout(
+                    std::time::Duration::from_millis(1200),
+                    ConnectionManager::new(client),
+                )
+                .await
+                {
+                    Ok(Ok(mgr)) => {
                         info!("Redis cache connected successfully.");
                         redis_conn = Some(mgr);
                     }
-                    Err(err) => {
+                    Ok(Err(err)) => {
                         warn!(error = ?err, "Redis unreachable; falling back to in-memory TTL cache.");
+                    }
+                    Err(_) => {
+                        warn!("Redis connection timed out (1.2s); using in-memory TTL cache.");
                     }
                 },
                 Err(err) => {

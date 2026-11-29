@@ -799,10 +799,37 @@ async fn test_axum_backend_auth_security_and_public_api() {
             "https://vexora.vercel.app".into(),
         ]),
         admin_ids: Arc::new(admin_ids),
+        backup_webhook_url: None,
         dev_auth_enabled: false,
         started_at: Instant::now(),
         rate_limits: Arc::new(DashMap::new()),
     };
+
+    let st = state.clone();
+    // Verify oauth_accounts upsert matches exact schema (display_name, avatar_url)
+    sqlx::query(
+        r#"
+        INSERT INTO oauth_accounts (user_id, username, display_name, avatar_url, guilds_json, expires_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            username = excluded.username,
+            display_name = excluded.display_name,
+            avatar_url = excluded.avatar_url,
+            guilds_json = excluded.guilds_json,
+            expires_at = excluded.expires_at,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind("user1")
+    .bind("player")
+    .bind("NormalUser")
+    .bind(Some("https://cdn.discordapp.com/embed/avatars/1.png"))
+    .bind("[]")
+    .bind(now_unix() + 3600)
+    .bind(now_unix())
+    .execute(&st.db.pool)
+    .await
+    .unwrap();
 
     assert!(state.cookie_attrs().contains("SameSite=None"));
     let mut app = backend::build_router(state);
@@ -834,16 +861,31 @@ async fn test_axum_backend_auth_security_and_public_api() {
     assert_eq!(st_root, StatusCode::OK);
     assert_eq!(root_json["service"], "VEXORA API");
 
-    let (st, stats_json) = call_app(
+    std::future::poll_fn(|cx| {
+        <axum::Router as Service<Request<Body>>>::poll_ready(&mut app, cx)
+    })
+    .await
+    .unwrap();
+    let cors_resp = <axum::Router as Service<Request<Body>>>::call(
         &mut app,
         Request::builder()
             .uri("/api/public/stats")
-            .header(header::ORIGIN, "https://vexora.vercel.app")
+            .header(header::ORIGIN, "https://vxora.my.id")
             .body(Body::empty())
             .unwrap(),
     )
-    .await;
-    assert_eq!(st, StatusCode::OK);
+    .await
+    .unwrap();
+    assert_eq!(cors_resp.status(), StatusCode::OK);
+    assert_eq!(
+        cors_resp
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("https://vxora.my.id")
+    );
+    let cors_bytes = to_bytes(cors_resp.into_body(), 1024 * 1024).await.unwrap();
+    let stats_json: serde_json::Value = serde_json::from_slice(&cors_bytes).unwrap();
     assert_eq!(stats_json["total_players"], 2);
 
     // Protected route rejects unauthenticated access with 401
@@ -1042,4 +1084,33 @@ async fn test_no_duplicate_custom_ids_across_all_views_and_games() {
     assert_eq!(vexora_bot::games::arcade::GATHERING_COOLDOWN_SECS, 420);
     assert_eq!(vexora_bot::utils::format_duration(420), "7 menit");
     assert_eq!(vexora_bot::utils::format_duration(12), "12 detik");
+}
+
+#[tokio::test]
+async fn test_weekly_database_json_backup_export() {
+    let db = setup_test_db().await;
+    db.ensure_player("b1", "backup_user", "BackupTester", None)
+        .await
+        .unwrap();
+    EconomyService::credit_coins(&db, "b1", 1234, "seed", None)
+        .await
+        .unwrap();
+
+    let summary = vexora_bot::systems::backup::export_database_json(&db)
+        .await
+        .unwrap();
+    assert!(summary.total_tables >= 20);
+    assert!(summary.total_rows >= 3);
+    assert!(summary.file_name.ends_with(".json"));
+
+    let parsed: serde_json::Value = serde_json::from_slice(&summary.file_bytes).unwrap();
+    assert_eq!(parsed["brand"], "VEXORA");
+    assert_eq!(parsed["tables"]["players"][0]["user_id"], "b1");
+    assert_eq!(parsed["tables"]["players"][0]["wallet"], 1734);
+
+    let (ct, body) = vexora_bot::systems::backup::build_discord_webhook_multipart(&summary);
+    assert!(ct.starts_with("multipart/form-data; boundary="));
+    let body_str = String::from_utf8_lossy(&body);
+    assert!(body_str.contains("vexora_database_backup_"));
+    assert!(body_str.contains("payload_json"));
 }

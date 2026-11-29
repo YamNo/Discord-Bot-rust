@@ -1340,3 +1340,31 @@ pub async fn admin_cancel_tournament(
     });
     Ok(Json(serde_json::json!({ "ok": true, "refunded_players": refunds })))
 }
+
+pub async fn admin_trigger_backup(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let url = state.backup_webhook_url.as_deref().ok_or_else(|| {
+        ApiError::service_unavailable("DB_BACKUP_WEBHOOK_URL belum dikonfigurasi di .env.")
+    })?;
+    let summary = crate::systems::backup::send_backup_to_webhook(&state.db, &state.http_client, url)
+        .await
+        .map_err(|e| ApiError::internal(format!("Backup webhook gagal: {e}")))?;
+    let _ = state
+        .db
+        .record_audit(
+            &admin.user_id,
+            "admin:backup",
+            "manual_backup",
+            Some(&summary.file_name),
+        )
+        .await;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "file_name": summary.file_name,
+        "total_tables": summary.total_tables,
+        "total_rows": summary.total_rows,
+        "bytes": summary.file_bytes.len(),
+    })))
+}

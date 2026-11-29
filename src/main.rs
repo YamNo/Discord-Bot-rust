@@ -26,7 +26,9 @@ use twilight_model::{
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    dotenv().ok();
+    if let Err(err) = dotenv() {
+        eprintln!("Warning reading .env: {err}");
+    }
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -116,10 +118,23 @@ async fn main() -> anyhow::Result<()> {
         Some("1" | "true" | "TRUE")
     );
 
+    let backup_webhook_url = env::var("DB_BACKUP_WEBHOOK_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let backup_interval_hours = env::var("DB_BACKUP_INTERVAL_HOURS")
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .filter(|&h| h >= 1)
+        .unwrap_or(168); // Default: 168 jam = 1 minggu (7 hari)
+
+    let http_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(25))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
     let api_state = AppState {
         db: db.clone(),
         cache: cache.clone(),
-        http_client: reqwest::Client::new(),
+        http_client: http_client.clone(),
         session_secret: Arc::new(session_secret),
         discord_client_id: Some(resolved_app_id.get().to_string()),
         discord_client_secret,
@@ -127,10 +142,23 @@ async fn main() -> anyhow::Result<()> {
         frontend_url,
         cors_origins: Arc::new(cors_origins),
         admin_ids: Arc::new(admin_ids),
+        backup_webhook_url: backup_webhook_url.clone(),
         dev_auth_enabled,
         started_at: Instant::now(),
         rate_limits: Arc::new(DashMap::new()),
     };
+
+    if let Some(webhook_url) = backup_webhook_url {
+        info!(interval_hours = backup_interval_hours, "Weekly DB JSON backup scheduler armed.");
+        vexora_bot::systems::backup::spawn_weekly_backup_scheduler(
+            db.clone(),
+            http_client,
+            webhook_url,
+            backup_interval_hours * 3600,
+        );
+    } else {
+        warn!("DB_BACKUP_WEBHOOK_URL not configured; weekly webhook backup disabled.");
+    }
 
     // Keep Discord HTTPS TLS connection warm so idle interactions never stall >3s (prevents 10062).
     let http_keepalive = Arc::clone(&http);

@@ -35,19 +35,26 @@ VEXORA v2.0 menggabungkan **Discord Gaming Bot (Rust + Twilight + Tokio + SQLx)*
 
 ## Cara Setup & Menjalankan
 
-### 1. Konfigurasi Environment Backend (`.env`)
+### 1. Konfigurasi Environment Backend (`.env`) & Domain `vxora.my.id`
 Salin `.env.example` ke `.env` lalu lengkapi kredensial:
 ```env
 DISCORD_TOKEN=your_discord_bot_token
 DISCORD_APPLICATION_ID=your_discord_application_id
 DISCORD_CLIENT_SECRET=your_discord_oauth2_client_secret
+
+# Lokal Dev:
 DISCORD_REDIRECT_URI=http://localhost:3001/api/auth/callback
 FRONTEND_URL=http://localhost:3000
-CORS_ORIGINS=http://localhost:3000,https://your-site.vercel.app
+CORS_ORIGINS=http://localhost:3000,https://vxora.my.id,https://www.vxora.my.id
+
+# Production (vxora.my.id + api.vxora.my.id):
+# DISCORD_REDIRECT_URI=https://api.vxora.my.id/api/auth/callback
+# FRONTEND_URL=https://vxora.my.id
+
 SESSION_SECRET=ganti_dengan_string_acak_minimal_32_karakter
 DATABASE_URL=sqlite://vexora_bot.db?mode=rwc
 ```
-> Di Discord Developer Portal -> **OAuth2**, tambahkan Redirect URI sesuai domain API kamu (`http://localhost:3001/api/auth/callback` untuk lokal atau `https://api.domainkamu.com/api/auth/callback` untuk public deploy).
+> Di Discord Developer Portal -> **OAuth2**, tambahkan Redirect URI `http://localhost:3001/api/auth/callback` (lokal) dan `https://api.vxora.my.id/api/auth/callback` (production). Panduan lengkap DNS & Vercel untuk `vxora.my.id` tersedia di `frontend/README.md`.
 
 ### 2. Rekomendasi Hosting 1 GB RAM / 1 vCPU / 15 GB NVMe
 - **Sangat Cukup** untuk menjalankan binary release **Bot Discord + Axum REST API + WebSocket + SQLite**.

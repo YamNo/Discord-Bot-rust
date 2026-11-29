@@ -288,11 +288,12 @@ pub async fn oauth_callback(
     let guilds_json = serde_json::to_string(&guilds).unwrap_or_else(|_| "[]".into());
     sqlx::query(
         r#"
-        INSERT INTO oauth_accounts (user_id, username, avatar_hash, guilds_json, expires_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO oauth_accounts (user_id, username, display_name, avatar_url, guilds_json, expires_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
             username = excluded.username,
-            avatar_hash = excluded.avatar_hash,
+            display_name = excluded.display_name,
+            avatar_url = excluded.avatar_url,
             guilds_json = excluded.guilds_json,
             expires_at = excluded.expires_at,
             updated_at = excluded.updated_at
@@ -300,7 +301,8 @@ pub async fn oauth_callback(
     )
     .bind(&me.id)
     .bind(&me.username)
-    .bind(&me.avatar)
+    .bind(&display_name)
+    .bind(&avatar_url)
     .bind(&guilds_json)
     .bind(now + token_body.expires_in)
     .bind(now)

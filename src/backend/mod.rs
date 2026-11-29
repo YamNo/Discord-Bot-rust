@@ -38,6 +38,7 @@ pub struct AppState {
     pub frontend_url: String,
     pub cors_origins: Arc<Vec<String>>,
     pub admin_ids: Arc<HashSet<String>>,
+    pub backup_webhook_url: Option<String>,
     pub dev_auth_enabled: bool,
     pub started_at: Instant,
     pub rate_limits: Arc<DashMap<String, (Instant, u32)>>,
@@ -264,20 +265,23 @@ async fn health_check() -> Json<serde_json::Value> {
 
 pub fn build_router(state: AppState) -> Router {
     let mut origin_values: Vec<HeaderValue> = Vec::new();
-    for raw in state.cors_origins.iter() {
+    let default_origins = [
+        state.frontend_url.as_str(),
+        "http://localhost:3000",
+        "https://vxora.my.id",
+        "https://www.vxora.my.id",
+    ];
+    for raw in state
+        .cors_origins
+        .iter()
+        .map(String::as_str)
+        .chain(default_origins.into_iter())
+    {
         if let Ok(hv) = HeaderValue::from_str(raw.trim().trim_end_matches('/')) {
-            if !origin_values.contains(&hv) {
+            if !hv.is_empty() && !origin_values.contains(&hv) {
                 origin_values.push(hv);
             }
         }
-    }
-    if let Ok(hv) = HeaderValue::from_str(state.frontend_url.trim().trim_end_matches('/')) {
-        if !origin_values.contains(&hv) {
-            origin_values.push(hv);
-        }
-    }
-    if origin_values.is_empty() {
-        origin_values.push(HeaderValue::from_static("http://localhost:3000"));
     }
 
     let cors = CorsLayer::new()
@@ -343,6 +347,7 @@ pub fn build_router(state: AppState) -> Router {
         // Admin Dashboard
         .route("/api/admin/overview", get(routes::admin_overview))
         .route("/api/admin/events", post(routes::admin_create_event))
+        .route("/api/admin/backup", post(routes::admin_trigger_backup))
         .route("/api/admin/tournaments/{tournament_id}/start", post(routes::admin_start_tournament))
         .route("/api/admin/tournaments/{tournament_id}/cancel", post(routes::admin_cancel_tournament))
         .layer(middleware::from_fn_with_state(state.clone(), api_rate_limit))

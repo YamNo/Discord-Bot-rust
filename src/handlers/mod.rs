@@ -150,6 +150,7 @@ async fn handle_interaction(ctx: Arc<BotContext>, interaction: Interaction) {
             if let Some(cmd_data) = as_command_data(&interaction) {
                 match handle_slash_command(
                     &ctx.db,
+                    &ctx.cache,
                     &ctx.games,
                     &ctx.multiplayer,
                     &ctx.rpg_battles,
