@@ -81,6 +81,7 @@ pub fn render_help(topic: &str) -> InteractionResponse {
             "🌐 Multiplayer, Lobby & Matchmaking",
             "• **Challenge Player:** `/games game:<pilih> opponent:@teman wager:<koin>`\n\
              • **Public / Private Lobby:** Buat room lewat `/games` → pilih **Lobby** atau **Private Room** (dapat Kode Room `XXXXXX`)\n\
+             • **Gabung via Kode:** `/join code:<kode>` untuk langsung masuk ke room temanmu!\n\
              • **Invite Friend:** Undang teman langsung di dalam Lobby via dropdown User\n\
              • **Matchmaking:** Klik **⚡ Quick Match** untuk dipasangkan otomatis dengan pemain lain\n\
              • **Spectator Mode:** Klik **👁️ Spectate** di Lobby atau papan permainan aktif!",
@@ -90,7 +91,7 @@ pub fn render_help(topic: &str) -> InteractionResponse {
             "⚡ Vexora Gaming OS — Pusat Bantuan",
             "Selamat datang di **Vexora**, bot gaming Discord modern bertema **Dark Cyber** dengan **21 Mini Games**, **Economy**, **Leveling**, dan **Multiplayer**!\n\n\
              **Daftar Slash Commands:**\n\
-             `/menu` • `/games` • `/profile` • `/leaderboard` • `/daily` • `/balance` • `/shop` • `/inventory` • `/stats` • `/achievements` • `/support` • `/help`\n\n\
+             `/menu` • `/games` • `/join` • `/profile` • `/leaderboard` • `/daily` • `/balance` • `/shop` • `/inventory` • `/stats` • `/achievements` • `/support` • `/help`\n\n\
              Pilih topik di menu dropdown di bawah untuk melihat detail setiap sistem.",
             COLOR_BLUE,
         ),

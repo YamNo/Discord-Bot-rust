@@ -51,6 +51,7 @@ async fn test_all_11_commands_registered_and_valid() {
         "inventory",
         "stats",
         "achievements",
+        "join",
         "support",
         "rpg",
         "pet",
@@ -74,6 +75,10 @@ async fn test_all_11_commands_registered_and_valid() {
     for cmd in &cmds {
         validate_command(cmd).unwrap_or_else(|e| panic!("Invalid command /{}: {e}", cmd.name));
     }
+    let join_cmd = cmds.iter().find(|c| c.name == "join").unwrap();
+    assert_eq!(join_cmd.options.len(), 1);
+    assert_eq!(join_cmd.options[0].name, "code");
+    assert_eq!(join_cmd.options[0].required, Some(true));
 }
 
 #[tokio::test]
@@ -321,8 +326,9 @@ async fn test_multiplayer_lobby_matchmaking_and_ui_views() {
         )
         .unwrap();
     assert!(mp.join_lobby(&room.code, "u2".into(), "Bob".into(), false).is_err());
+    let norm = vexora_bot::utils::validation::normalize_room_code(&format!(" {} ", room.code.to_lowercase())).unwrap();
     let joined = mp
-        .join_lobby(&room.code, "u2".into(), "Bob".into(), true)
+        .join_lobby(&norm, "u2".into(), "Bob".into(), true)
         .unwrap();
     assert_eq!(joined.players.len(), 2);
     let (spec_room, added) = mp.toggle_spectator(&room.code, "u3".into()).unwrap();

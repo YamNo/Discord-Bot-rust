@@ -15,7 +15,7 @@ use crate::utils::theme::{
     COLOR_BLUE, COLOR_SUCCESS, v2_container, v2_ephemeral, v2_response,
     v2_response_with_attachments, v2_text,
 };
-use crate::utils::validation::validate_wager;
+use crate::utils::validation::{normalize_room_code, validate_wager};
 use twilight_model::{
     application::{
         command::{Command, CommandType},
@@ -215,6 +215,13 @@ pub fn build_commands() -> Vec<Command> {
             "Lihat daftar Achievement Badges, progres & klaim hadiah",
             CommandType::ChatInput,
         )
+        .build(),
+        CommandBuilder::new(
+            "join",
+            "Gabung room game multiplayer bareng teman menggunakan kode room",
+            CommandType::ChatInput,
+        )
+        .option(StringBuilder::new("code", "Kode room multiplayer (contoh: NX4K9A)").required(true))
         .build(),
         CommandBuilder::new(
             "support",
@@ -453,6 +460,13 @@ pub async fn handle_slash_command(
             let _ = LevelingService::evaluate_achievements(db, &actor_id).await?;
             let statuses = LevelingService::get_achievement_statuses(db, &actor_id).await?;
             Ok(v2_response(views::render_achievements_v2(&statuses, 0, None)))
+        }
+
+        "join" => {
+            let raw = opt_str(data, "code").unwrap_or_default();
+            let code = normalize_room_code(raw)?;
+            let room = mp.join_lobby(&code, actor_id, actor_display, true)?;
+            Ok(v2_response(views::render_lobby_v2(&room)))
         }
 
         "support" => {
