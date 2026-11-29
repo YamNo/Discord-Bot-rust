@@ -1,7 +1,7 @@
-﻿use crate::database::Database;
+use crate::database::Database;
 use crate::leveling::LevelingService;
 use crate::models::{EconomyReceipt, ItemKind, VexoraError, VexoraResult, find_shop_item};
-use crate::utils::{format_coins, now_unix};
+use crate::utils::{Lang, format_coins, now_unix, tr};
 use rand::RngExt;
 
 pub const DAILY_COOLDOWN_SECS: i64 = 86_400;
@@ -13,6 +13,10 @@ pub struct EconomyService;
 impl EconomyService {
     /// Claims daily reward with streak bonus (24h cooldown, streak keeps if claimed within 48h).
     pub async fn claim_daily(db: &Database, user_id: &str) -> VexoraResult<EconomyReceipt> {
+        Self::claim_daily_lang(db, user_id, Lang::En).await
+    }
+
+    pub async fn claim_daily_lang(db: &Database, user_id: &str, lang: Lang) -> VexoraResult<EconomyReceipt> {
         let rem = db.remaining_cooldown(user_id, "daily").await?;
         if rem > 0 {
             return Err(VexoraError::CooldownActive {
@@ -70,14 +74,23 @@ impl EconomyService {
         let updated = db.get_player(user_id).await?;
 
         Ok(EconomyReceipt {
-            title: "Daily Reward Diklaim!".into(),
-            description: format!(
-                "🪙 Kamu menerima **+{} Coins**!\n🔥 Daily Streak: **{} hari** (Bonus streak +{}, Bonus level +{})",
-                format_coins(reward),
-                new_streak,
-                format_coins(streak_bonus),
-                format_coins(level_bonus)
-            ),
+            title: tr(lang, "Daily Reward Claimed!", "Daily Reward Diklaim!").into(),
+            description: match lang {
+                Lang::En => format!(
+                    "🪙 You received **+{} Coins**!\n🔥 Daily Streak: **{} days** (Streak bonus +{}, Level bonus +{})",
+                    format_coins(reward),
+                    new_streak,
+                    format_coins(streak_bonus),
+                    format_coins(level_bonus)
+                ),
+                Lang::Id => format!(
+                    "🪙 Kamu menerima **+{} Coins**!\n🔥 Daily Streak: **{} hari** (Bonus streak +{}, Bonus level +{})",
+                    format_coins(reward),
+                    new_streak,
+                    format_coins(streak_bonus),
+                    format_coins(level_bonus)
+                ),
+            },
             amount_delta: reward,
             new_wallet: updated.wallet,
             new_bank: updated.bank,
@@ -86,6 +99,10 @@ impl EconomyService {
 
     /// Claims weekly reward (7d cooldown).
     pub async fn claim_weekly(db: &Database, user_id: &str) -> VexoraResult<EconomyReceipt> {
+        Self::claim_weekly_lang(db, user_id, Lang::En).await
+    }
+
+    pub async fn claim_weekly_lang(db: &Database, user_id: &str, lang: Lang) -> VexoraResult<EconomyReceipt> {
         let rem = db.remaining_cooldown(user_id, "weekly").await?;
         if rem > 0 {
             return Err(VexoraError::CooldownActive {
@@ -116,11 +133,17 @@ impl EconomyService {
         let updated = db.get_player(user_id).await?;
 
         Ok(EconomyReceipt {
-            title: "Weekly Reward Diklaim!".into(),
-            description: format!(
-                "🎁 Bonus mingguan sebesar **+{} Coins** langsung masuk ke Wallet-mu!",
-                format_coins(reward)
-            ),
+            title: tr(lang, "Weekly Reward Claimed!", "Weekly Reward Diklaim!").into(),
+            description: match lang {
+                Lang::En => format!(
+                    "🎁 Weekly bonus of **+{} Coins** added straight to your Wallet!",
+                    format_coins(reward)
+                ),
+                Lang::Id => format!(
+                    "🎁 Bonus mingguan sebesar **+{} Coins** langsung masuk ke Wallet-mu!",
+                    format_coins(reward)
+                ),
+            },
             amount_delta: reward,
             new_wallet: updated.wallet,
             new_bank: updated.bank,
@@ -129,6 +152,10 @@ impl EconomyService {
 
     /// Performs a cyber job for coins (15m cooldown).
     pub async fn work(db: &Database, user_id: &str) -> VexoraResult<EconomyReceipt> {
+        Self::work_lang(db, user_id, Lang::En).await
+    }
+
+    pub async fn work_lang(db: &Database, user_id: &str, lang: Lang) -> VexoraResult<EconomyReceipt> {
         let rem = db.remaining_cooldown(user_id, "work").await?;
         if rem > 0 {
             return Err(VexoraError::CooldownActive {
@@ -136,19 +163,19 @@ impl EconomyService {
             });
         }
 
-        const JOBS: &[(&str, &str)] = &[
-            ("Cyber Security Audit", "menambal celah jaringan Guild"),
-            ("Esports Tournament Caster", "memandu siaran grand final"),
-            ("Rust Systems Engineer", "mengoptimalkan shard async bot"),
-            ("Arena Referee", "memimpin pertandingan leaderboard"),
-            ("Data Vault Courier", "mengawal transaksi kristal Vexora"),
+        const JOBS: &[(&str, &str, &str)] = &[
+            ("Cyber Security Audit", "patched Guild network vulnerabilities", "menambal celah jaringan Guild"),
+            ("Esports Tournament Caster", "hosted the grand finals broadcast", "memandu siaran grand final"),
+            ("Rust Systems Engineer", "optimized the async bot shard", "mengoptimalkan shard async bot"),
+            ("Arena Referee", "officiated leaderboard matches", "memimpin pertandingan leaderboard"),
+            ("Data Vault Courier", "escorted Vexora crystal transfers", "mengawal transaksi kristal Vexora"),
         ];
 
-        let (job_title, job_desc, base_pay) = {
+        let (job_title, job_desc_en, job_desc_id, base_pay) = {
             let mut rng = rand::rng();
             let idx = rng.random_range(0..JOBS.len());
             let pay = rng.random_range(140..=280);
-            (JOBS[idx].0, JOBS[idx].1, pay)
+            (JOBS[idx].0, JOBS[idx].1, JOBS[idx].2, pay)
         };
 
         let player = db.get_player(user_id).await?;
@@ -174,11 +201,20 @@ impl EconomyService {
         let updated = db.get_player(user_id).await?;
 
         Ok(EconomyReceipt {
-            title: format!("Shift Selesai: {job_title}"),
-            description: format!(
-                "💼 Kamu berhasil **{job_desc}** dan memperoleh **+{} Coins**!",
-                format_coins(reward)
-            ),
+            title: match lang {
+                Lang::En => format!("Shift Complete: {job_title}"),
+                Lang::Id => format!("Shift Selesai: {job_title}"),
+            },
+            description: match lang {
+                Lang::En => format!(
+                    "💼 You **{job_desc_en}** and earned **+{} Coins**!",
+                    format_coins(reward)
+                ),
+                Lang::Id => format!(
+                    "💼 Kamu berhasil **{job_desc_id}** dan memperoleh **+{} Coins**!",
+                    format_coins(reward)
+                ),
+            },
             amount_delta: reward,
             new_wallet: updated.wallet,
             new_bank: updated.bank,
@@ -187,8 +223,14 @@ impl EconomyService {
 
     /// Deposits coins from wallet into bank atomically.
     pub async fn deposit(db: &Database, user_id: &str, amount: i64) -> VexoraResult<EconomyReceipt> {
+        Self::deposit_lang(db, user_id, amount, Lang::En).await
+    }
+
+    pub async fn deposit_lang(db: &Database, user_id: &str, amount: i64, lang: Lang) -> VexoraResult<EconomyReceipt> {
         if amount <= 0 {
-            return Err(VexoraError::Validation("Jumlah deposit harus positif.".into()));
+            return Err(VexoraError::Validation(
+                tr(lang, "Deposit amount must be positive.", "Jumlah deposit harus positif.").into(),
+            ));
         }
 
         let mut tx = db.pool.begin().await?;
@@ -206,7 +248,12 @@ impl EconomyService {
         let free_space = (player.bank_capacity - player.bank).max(0);
         if free_space <= 0 {
             return Err(VexoraError::Validation(
-                "Brankas Bank penuh! Beli **Cyber Bank Vault** di `/shop` untuk memperbesar kapasitas.".into(),
+                tr(
+                    lang,
+                    "Your Bank Vault is full! Buy **Cyber Bank Vault** in `/shop` to expand capacity.",
+                    "Brankas Bank penuh! Beli **Cyber Bank Vault** di `/shop` untuk memperbesar kapasitas.",
+                )
+                .into(),
             ));
         }
         let actual = amount.min(free_space);
@@ -235,13 +282,21 @@ impl EconomyService {
 
         let updated = db.get_player(user_id).await?;
         Ok(EconomyReceipt {
-            title: "Deposit Berhasil".into(),
-            description: format!(
-                "🏦 **{} Coins** berhasil disimpan ke Bank.\nKapasitas Bank: **{} / {}**",
-                format_coins(actual),
-                format_coins(updated.bank),
-                format_coins(updated.bank_capacity)
-            ),
+            title: tr(lang, "Deposit Successful", "Deposit Berhasil").into(),
+            description: match lang {
+                Lang::En => format!(
+                    "🏦 **{} Coins** deposited to your Bank.\nBank Capacity: **{} / {}**",
+                    format_coins(actual),
+                    format_coins(updated.bank),
+                    format_coins(updated.bank_capacity)
+                ),
+                Lang::Id => format!(
+                    "🏦 **{} Coins** berhasil disimpan ke Bank.\nKapasitas Bank: **{} / {}**",
+                    format_coins(actual),
+                    format_coins(updated.bank),
+                    format_coins(updated.bank_capacity)
+                ),
+            },
             amount_delta: actual,
             new_wallet: updated.wallet,
             new_bank: updated.bank,
@@ -250,8 +305,14 @@ impl EconomyService {
 
     /// Withdraws coins from bank to wallet atomically.
     pub async fn withdraw(db: &Database, user_id: &str, amount: i64) -> VexoraResult<EconomyReceipt> {
+        Self::withdraw_lang(db, user_id, amount, Lang::En).await
+    }
+
+    pub async fn withdraw_lang(db: &Database, user_id: &str, amount: i64, lang: Lang) -> VexoraResult<EconomyReceipt> {
         if amount <= 0 {
-            return Err(VexoraError::Validation("Jumlah penarikan harus positif.".into()));
+            return Err(VexoraError::Validation(
+                tr(lang, "Withdrawal amount must be positive.", "Jumlah penarikan harus positif.").into(),
+            ));
         }
 
         let mut tx = db.pool.begin().await?;
@@ -291,11 +352,17 @@ impl EconomyService {
 
         let updated = db.get_player(user_id).await?;
         Ok(EconomyReceipt {
-            title: "Penarikan Berhasil".into(),
-            description: format!(
-                "💸 **{} Coins** berhasil ditarik dari Bank ke Wallet.",
-                format_coins(amount)
-            ),
+            title: tr(lang, "Withdrawal Successful", "Penarikan Berhasil").into(),
+            description: match lang {
+                Lang::En => format!(
+                    "💸 **{} Coins** withdrawn from Bank to Wallet.",
+                    format_coins(amount)
+                ),
+                Lang::Id => format!(
+                    "💸 **{} Coins** berhasil ditarik dari Bank ke Wallet.",
+                    format_coins(amount)
+                ),
+            },
             amount_delta: amount,
             new_wallet: updated.wallet,
             new_bank: updated.bank,
@@ -311,14 +378,26 @@ impl EconomyService {
         to_display_name: &str,
         amount: i64,
     ) -> VexoraResult<EconomyReceipt> {
+        Self::transfer_lang(db, from_id, to_id, to_username, to_display_name, amount, Lang::En).await
+    }
+
+    pub async fn transfer_lang(
+        db: &Database,
+        from_id: &str,
+        to_id: &str,
+        to_username: &str,
+        to_display_name: &str,
+        amount: i64,
+        lang: Lang,
+    ) -> VexoraResult<EconomyReceipt> {
         if from_id == to_id {
             return Err(VexoraError::Validation(
-                "Tidak bisa mentransfer coin ke dirimu sendiri.".into(),
+                tr(lang, "You cannot transfer coins to yourself.", "Tidak bisa mentransfer coin ke dirimu sendiri.").into(),
             ));
         }
         if amount <= 0 {
             return Err(VexoraError::Validation(
-                "Jumlah transfer harus lebih dari 0.".into(),
+                tr(lang, "Transfer amount must be greater than 0.", "Jumlah transfer harus lebih dari 0.").into(),
             ));
         }
 
@@ -371,11 +450,17 @@ impl EconomyService {
 
         let updated = db.get_player(from_id).await?;
         Ok(EconomyReceipt {
-            title: "Transfer Coin Berhasil".into(),
-            description: format!(
-                "💸 Mengirim **{} Coins** ke **{to_display_name}** (<@{to_id}>).",
-                format_coins(amount)
-            ),
+            title: tr(lang, "Coin Transfer Successful", "Transfer Coin Berhasil").into(),
+            description: match lang {
+                Lang::En => format!(
+                    "💸 Sent **{} Coins** to **{to_display_name}** (<@{to_id}>).",
+                    format_coins(amount)
+                ),
+                Lang::Id => format!(
+                    "💸 Mengirim **{} Coins** ke **{to_display_name}** (<@{to_id}>).",
+                    format_coins(amount)
+                ),
+            },
             amount_delta: -amount,
             new_wallet: updated.wallet,
             new_bank: updated.bank,
@@ -453,10 +538,26 @@ impl EconomyService {
         item_id: &str,
         quantity: i64,
     ) -> VexoraResult<EconomyReceipt> {
-        let item = find_shop_item(item_id)
-            .ok_or_else(|| VexoraError::NotFound(format!("Item `{item_id}` tidak ada di Shop.")))?;
+        Self::buy_item_lang(db, user_id, item_id, quantity, Lang::En).await
+    }
+
+    pub async fn buy_item_lang(
+        db: &Database,
+        user_id: &str,
+        item_id: &str,
+        quantity: i64,
+        lang: Lang,
+    ) -> VexoraResult<EconomyReceipt> {
+        let item = find_shop_item(item_id).ok_or_else(|| {
+            VexoraError::NotFound(match lang {
+                Lang::En => format!("Item `{item_id}` does not exist in the Shop."),
+                Lang::Id => format!("Item `{item_id}` tidak ada di Shop."),
+            })
+        })?;
         if quantity <= 0 || quantity > 50 {
-            return Err(VexoraError::Validation("Kuantitas pembelian harus antara 1 dan 50.".into()));
+            return Err(VexoraError::Validation(
+                tr(lang, "Purchase quantity must be between 1 and 50.", "Kuantitas pembelian harus antara 1 dan 50.").into(),
+            ));
         }
 
         let total_cost = item.price.saturating_mul(quantity);
@@ -499,10 +600,16 @@ impl EconomyService {
                     .bind(user_id)
                     .execute(&mut *tx)
                     .await?;
-                format!(
-                    "Kapasitas Bank bertambah **+{} Coins** secara permanen!",
-                    format_coins(extra_cap)
-                )
+                match lang {
+                    Lang::En => format!(
+                        "Bank capacity permanently increased by **+{} Coins**!",
+                        format_coins(extra_cap)
+                    ),
+                    Lang::Id => format!(
+                        "Kapasitas Bank bertambah **+{} Coins** secara permanen!",
+                        format_coins(extra_cap)
+                    ),
+                }
             }
             _ => {
                 sqlx::query(
@@ -547,7 +654,12 @@ impl EconomyService {
                     _ => {}
                 }
 
-                "Item telah ditambahkan ke `/inventory` milikmu!".to_string()
+                tr(
+                    lang,
+                    "Item has been added to your `/inventory`!",
+                    "Item telah ditambahkan ke `/inventory` milikmu!",
+                )
+                .to_string()
             }
         };
 
@@ -563,14 +675,26 @@ impl EconomyService {
 
         let updated = db.get_player(user_id).await?;
         Ok(EconomyReceipt {
-            title: format!("Pembelian Berhasil: {} {}", item.emoji, item.name),
-            description: format!(
-                "🛒 Membeli **{}x {} {}** seharga **{} Coins**.\n{extra_msg}",
-                quantity,
-                item.emoji,
-                item.name,
-                format_coins(total_cost)
-            ),
+            title: match lang {
+                Lang::En => format!("Purchase Successful: {} {}", item.emoji, item.name),
+                Lang::Id => format!("Pembelian Berhasil: {} {}", item.emoji, item.name),
+            },
+            description: match lang {
+                Lang::En => format!(
+                    "🛒 Bought **{}x {} {}** for **{} Coins**.\n{extra_msg}",
+                    quantity,
+                    item.emoji,
+                    item.name,
+                    format_coins(total_cost)
+                ),
+                Lang::Id => format!(
+                    "🛒 Membeli **{}x {} {}** seharga **{} Coins**.\n{extra_msg}",
+                    quantity,
+                    item.emoji,
+                    item.name,
+                    format_coins(total_cost)
+                ),
+            },
             amount_delta: -total_cost,
             new_wallet: updated.wallet,
             new_bank: updated.bank,
@@ -583,8 +707,21 @@ impl EconomyService {
         user_id: &str,
         item_id: &str,
     ) -> VexoraResult<EconomyReceipt> {
-        let item = find_shop_item(item_id)
-            .ok_or_else(|| VexoraError::NotFound(format!("Item `{item_id}` tidak dikenali.")))?;
+        Self::use_or_equip_item_lang(db, user_id, item_id, Lang::En).await
+    }
+
+    pub async fn use_or_equip_item_lang(
+        db: &Database,
+        user_id: &str,
+        item_id: &str,
+        lang: Lang,
+    ) -> VexoraResult<EconomyReceipt> {
+        let item = find_shop_item(item_id).ok_or_else(|| {
+            VexoraError::NotFound(match lang {
+                Lang::En => format!("Unknown item `{item_id}`."),
+                Lang::Id => format!("Item `{item_id}` tidak dikenali."),
+            })
+        })?;
 
         let mut tx = db.pool.begin().await?;
         let row: Option<(i64,)> =
@@ -595,10 +732,10 @@ impl EconomyService {
                 .await?;
         let qty = row.map(|(q,)| q).unwrap_or(0);
         if qty <= 0 {
-            return Err(VexoraError::Validation(format!(
-                "Kamu tidak memiliki **{} {}** di inventory.",
-                item.emoji, item.name
-            )));
+            return Err(VexoraError::Validation(match lang {
+                Lang::En => format!("You do not own **{} {}** in your inventory.", item.emoji, item.name),
+                Lang::Id => format!("Kamu tidak memiliki **{} {}** di inventory.", item.emoji, item.name),
+            }));
         }
 
         let now = now_unix();
@@ -611,7 +748,10 @@ impl EconomyService {
                     .bind(user_id)
                     .execute(&mut *tx)
                     .await?;
-                format!("🎣 **{}** sekarang terpasang sebagai joran aktif!", item.name)
+                match lang {
+                    Lang::En => format!("🎣 **{}** is now equipped as your active rod!", item.name),
+                    Lang::Id => format!("🎣 **{}** sekarang terpasang sebagai joran aktif!", item.name),
+                }
             }
             ItemKind::Pickaxe => {
                 sqlx::query(
@@ -622,7 +762,10 @@ impl EconomyService {
                 .bind(user_id)
                 .execute(&mut *tx)
                 .await?;
-                format!("⛏️ **{}** sekarang terpasang sebagai alat tambang aktif!", item.name)
+                match lang {
+                    Lang::En => format!("⛏️ **{}** is now equipped as your active pickaxe!", item.name),
+                    Lang::Id => format!("⛏️ **{}** sekarang terpasang sebagai alat tambang aktif!", item.name),
+                }
             }
             ItemKind::Badge => {
                 sqlx::query(
@@ -633,10 +776,10 @@ impl EconomyService {
                 .bind(user_id)
                 .execute(&mut *tx)
                 .await?;
-                format!(
-                    "{} **{}** sekarang dipasang di Profile Card milikmu!",
-                    item.emoji, item.name
-                )
+                match lang {
+                    Lang::En => format!("{} **{}** is now displayed on your Profile Card!", item.emoji, item.name),
+                    Lang::Id => format!("{} **{}** sekarang dipasang di Profile Card milikmu!", item.emoji, item.name),
+                }
             }
             ItemKind::XpBooster => {
                 let res = sqlx::query(
@@ -647,7 +790,7 @@ impl EconomyService {
                 .execute(&mut *tx)
                 .await?;
                 if res.rows_affected() == 0 {
-                    return Err(VexoraError::Validation("Item habis!".into()));
+                    return Err(VexoraError::Validation(tr(lang, "Out of item!", "Item habis!").into()));
                 }
                 let p = sqlx::query_as::<_, crate::models::Player>(
                     "SELECT * FROM players WHERE user_id = ?",
@@ -662,8 +805,12 @@ impl EconomyService {
                     .bind(user_id)
                     .execute(&mut *tx)
                     .await?;
-                "⚡ **2x XP Booster aktif selama +1 jam!** Mainkan game sekarang untuk XP ganda!"
-                    .to_string()
+                tr(
+                    lang,
+                    "⚡ **2x XP Booster activated for +1 hour!** Play games now for double XP!",
+                    "⚡ **2x XP Booster aktif selama +1 jam!** Mainkan game sekarang untuk XP ganda!",
+                )
+                .to_string()
             }
             ItemKind::LuckBooster => {
                 let res = sqlx::query(
@@ -674,7 +821,7 @@ impl EconomyService {
                 .execute(&mut *tx)
                 .await?;
                 if res.rows_affected() == 0 {
-                    return Err(VexoraError::Validation("Item habis!".into()));
+                    return Err(VexoraError::Validation(tr(lang, "Out of item!", "Item habis!").into()));
                 }
                 let p = sqlx::query_as::<_, crate::models::Player>(
                     "SELECT * FROM players WHERE user_id = ?",
@@ -691,7 +838,12 @@ impl EconomyService {
                 .bind(user_id)
                 .execute(&mut *tx)
                 .await?;
-                "🍀 **Neon Clover Luck (+20%) aktif selama +1 jam!**".to_string()
+                tr(
+                    lang,
+                    "🍀 **Neon Clover Luck (+20%) activated for +1 hour!**",
+                    "🍀 **Neon Clover Luck (+20%) aktif selama +1 jam!**",
+                )
+                .to_string()
             }
             ItemKind::MysteryCrate => {
                 let res = sqlx::query(
@@ -702,7 +854,7 @@ impl EconomyService {
                 .execute(&mut *tx)
                 .await?;
                 if res.rows_affected() == 0 {
-                    return Err(VexoraError::Validation("Crate habis!".into()));
+                    return Err(VexoraError::Validation(tr(lang, "Out of crates!", "Crate habis!").into()));
                 }
                 let roll = {
                     let mut rng = rand::rng();
@@ -721,12 +873,17 @@ impl EconomyService {
                     .execute(&mut *tx)
                     .await?;
                     Database::log_tx(&mut *tx, user_id, "crate", jackpot, Some("jackpot")).await?;
-                    format!(
-                        "🌟 **MYTHIC DROP!** Kamu membuka Vexora Mystery Crate dan memenangkan **+{} Coins**!",
-                        format_coins(jackpot)
-                    )
+                    match lang {
+                        Lang::En => format!(
+                            "🌟 **MYTHIC DROP!** You opened a Vexora Mystery Crate and won **+{} Coins**!",
+                            format_coins(jackpot)
+                        ),
+                        Lang::Id => format!(
+                            "🌟 **MYTHIC DROP!** Kamu membuka Vexora Mystery Crate dan memenangkan **+{} Coins**!",
+                            format_coins(jackpot)
+                        ),
+                    }
                 } else if roll <= 40 {
-                    // Grant an XP Chip + 350 coins
                     let bonus = 350;
                     amount_delta = bonus;
                     sqlx::query(
@@ -750,7 +907,12 @@ impl EconomyService {
                     .execute(&mut *tx)
                     .await?;
                     Database::log_tx(&mut *tx, user_id, "crate", bonus, Some("xp_chip")).await?;
-                    "⚡ **RARE DROP!** Mendapat **1x Overdrive XP Chip** + **350 Coins**!".into()
+                    tr(
+                        lang,
+                        "⚡ **RARE DROP!** Received **1x Overdrive XP Chip** + **350 Coins**!",
+                        "⚡ **RARE DROP!** Mendapat **1x Overdrive XP Chip** + **350 Coins**!",
+                    )
+                    .into()
                 } else {
                     let coins = {
                         let mut rng = rand::rng();
@@ -767,15 +929,24 @@ impl EconomyService {
                     .execute(&mut *tx)
                     .await?;
                     Database::log_tx(&mut *tx, user_id, "crate", coins, Some("coins")).await?;
-                    format!(
-                        "🎁 Crate terbuka! Kamu menemukan **+{} Coins**!",
-                        format_coins(coins)
-                    )
+                    match lang {
+                        Lang::En => format!(
+                            "🎁 Crate opened! You found **+{} Coins**!",
+                            format_coins(coins)
+                        ),
+                        Lang::Id => format!(
+                            "🎁 Crate terbuka! Kamu menemukan **+{} Coins**!",
+                            format_coins(coins)
+                        ),
+                    }
                 }
             }
-            ItemKind::VaultUpgrade => {
-                "🏦 Vault Upgrade sudah diterapkan secara otomatis saat pembelian.".to_string()
-            }
+            ItemKind::VaultUpgrade => tr(
+                lang,
+                "🏦 Vault Upgrade is already applied automatically upon purchase.",
+                "🏦 Vault Upgrade sudah diterapkan secara otomatis saat pembelian.",
+            )
+            .to_string(),
         };
 
         tx.commit().await?;

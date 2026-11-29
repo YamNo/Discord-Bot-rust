@@ -8,8 +8,8 @@ use crate::models::{
 use crate::progression::{BattlePassService, events::EVENT_SHOP_ITEMS, quests::find_quest_def};
 use crate::rpg::{RpgBattleSession, RpgComputedStats, RpgService};
 use crate::tournaments::TournamentLeaderboardRow;
-use crate::utils::formatting::{format_coins, format_duration, mini_progress_bar, xp_progress_bar};
-use crate::utils::now_unix;
+use crate::utils::formatting::{format_coins, mini_progress_bar, xp_progress_bar};
+use crate::utils::{Lang, format_duration_lang, now_unix, tr};
 use crate::utils::theme::{
     COLOR_BLUE, COLOR_CYAN, COLOR_DANGER, COLOR_GOLD, COLOR_PURPLE, COLOR_SUCCESS, v2_action_row,
     v2_btn, v2_container, v2_divider, v2_raw_btn, v2_section_btn, v2_select_option,
@@ -21,6 +21,7 @@ pub fn render_rpg_profile_v2(
     ch: &RpgCharacter,
     stats: &RpgComputedStats,
     notice: Option<&str>,
+    lang: Lang,
 ) -> Vec<Component> {
     let class = RpgClass::from_str(&ch.class_id).unwrap_or(RpgClass::Warrior);
     let req_exp = RpgService::exp_for_next_level(ch.level);
@@ -62,7 +63,11 @@ pub fn render_rpg_profile_v2(
 
     children.push(v2_action_row(vec![v2_select_text(
         "eco:rpg:zone",
-        "Pilih Zona Adventure / Dungeon untuk bertarung...",
+        tr(
+            lang,
+            "Choose an Adventure / Dungeon zone to battle...",
+            "Pilih Zona Adventure / Dungeon untuk bertarung...",
+        ),
         zone_opts,
         false,
     )]));
@@ -76,7 +81,7 @@ pub fn render_rpg_profile_v2(
     vec![v2_container(COLOR_PURPLE, children)]
 }
 
-pub fn render_rpg_battle_v2(b: &RpgBattleSession) -> Vec<Component> {
+pub fn render_rpg_battle_v2(b: &RpgBattleSession, lang: Lang) -> Vec<Component> {
     let e_bar = mini_progress_bar(b.enemy_hp, b.enemy_max_hp, 10);
     let p_bar = mini_progress_bar(b.player_hp, b.player_max_hp, 10);
     let log_str = b
@@ -99,8 +104,11 @@ pub fn render_rpg_battle_v2(b: &RpgBattleSession) -> Vec<Component> {
             b.turn
         )),
         v2_text(format!(
-            "👹 **{}**\nHP: {e_bar}\n\n🧑 **Pemain**\nHP: {p_bar}  •  💧 MP: **{}/{}**",
-            b.enemy_name, b.player_mp, b.player_max_mp
+            "👹 **{}**\nHP: {e_bar}\n\n🧑 **{}**\nHP: {p_bar}  •  💧 MP: **{}/{}**",
+            b.enemy_name,
+            tr(lang, "Player", "Pemain"),
+            b.player_mp,
+            b.player_max_mp
         )),
         v2_divider(),
         v2_text(log_str),
@@ -112,7 +120,7 @@ pub fn render_rpg_battle_v2(b: &RpgBattleSession) -> Vec<Component> {
             children.push(v2_text(rw.clone()));
         }
         children.push(v2_action_row(vec![
-            v2_btn("eco:rpg:adv:world", "🗺️ Adventure Lagi", ButtonStyle::Primary, false),
+            v2_btn("eco:rpg:adv:world", tr(lang, "🗺️ Adventure Again", "🗺️ Adventure Lagi"), ButtonStyle::Primary, false),
             v2_btn("eco:rpg:profile", "👤 RPG Profile", ButtonStyle::Secondary, false),
         ]));
     } else {
@@ -137,15 +145,16 @@ pub fn render_rpg_equipment_v2(
     equips: &[RpgEquipment],
     inv: &[RpgInventoryItem],
     notice: Option<&str>,
+    lang: Lang,
 ) -> Vec<Component> {
     let eq_lines = if equips.is_empty() {
-        "Belum ada equipment.".to_string()
+        tr(lang, "No equipment yet.", "Belum ada equipment.").to_string()
     } else {
         equips
             .iter()
             .take(10)
             .map(|e| {
-                let tag = if e.equipped != 0 { "✅ EQUIPPED" } else { "📦 Tas" };
+                let tag = if e.equipped != 0 { "✅ EQUIPPED" } else { tr(lang, "📦 Bag", "📦 Tas") };
                 let r = Rarity::from_str(&e.rarity);
                 format!(
                     "`#{}` {} **{}** (+{}) `[{} • {}]` • PWR **{}** • {tag}",
@@ -167,8 +176,8 @@ pub fn render_rpg_equipment_v2(
     let mut children = vec![
         v2_section_btn(
             vec![
-                format!("## 🛡️ RPG Equipment & Tas — {}", ch.name),
-                format!("Item Consumable: {inv_line}"),
+                format!("## 🛡️ {} — {}", tr(lang, "RPG Equipment & Bag", "RPG Equipment & Tas"), ch.name),
+                format!("{}: {inv_line}", tr(lang, "Consumables", "Item Consumable")),
             ],
             v2_raw_btn("eco:rpg:profile", Some("RPG Profile"), Some("👤"), ButtonStyle::Secondary, false),
         ),
@@ -201,7 +210,7 @@ pub fn render_rpg_equipment_v2(
                 v2_select_option(
                     format!("Upgrade #{} {} (+{})", e.id, e.name, e.upgrade_level),
                     e.id.to_string(),
-                    Some(&format!("Biaya {}🪙", 150 + e.upgrade_level * 120)),
+                    Some(&format!("{} {}🪙", tr(lang, "Cost", "Biaya"), 150 + e.upgrade_level * 120)),
                     Some("🔨"),
                     false,
                 )
@@ -209,13 +218,13 @@ pub fn render_rpg_equipment_v2(
             .collect();
         children.push(v2_action_row(vec![v2_select_text(
             "eco:rpg:equip_sel",
-            "Pilih equipment untuk dipasang (Equip)...",
+            tr(lang, "Select equipment to Equip...", "Pilih equipment untuk dipasang (Equip)..."),
             equip_opts,
             false,
         )]));
         children.push(v2_action_row(vec![v2_select_text(
             "eco:rpg:upg_sel",
-            "Pilih equipment untuk di-Upgrade...",
+            tr(lang, "Select equipment to Upgrade...", "Pilih equipment untuk di-Upgrade..."),
             upg_opts,
             false,
         )]));
@@ -224,17 +233,18 @@ pub fn render_rpg_equipment_v2(
     vec![v2_container(COLOR_BLUE, children)]
 }
 
-pub fn render_rpg_skills_v2(ch: &RpgCharacter, notice: Option<&str>) -> Vec<Component> {
+pub fn render_rpg_skills_v2(ch: &RpgCharacter, notice: Option<&str>, lang: Lang) -> Vec<Component> {
     let mut children = vec![
         v2_section_btn(
             vec![
                 format!("## ⚡ Skill Points — {}", ch.name),
                 format!(
-                    "Sisa Skill Points: **{}**\n❤️ Max HP: {} • 💧 Max MP: {}\n💪 STR: {} • 🛡️ DEF: {} • 💨 AGI: {} • 🧠 INT: {}",
+                    "{}: **{}**\n❤️ Max HP: {} • 💧 Max MP: {}\n💪 STR: {} • 🛡️ DEF: {} • 💨 AGI: {} • 🧠 INT: {}",
+                    tr(lang, "Available Skill Points", "Sisa Skill Points"),
                     ch.skill_points, ch.max_hp, ch.max_mp, ch.strength, ch.defense, ch.agility, ch.intelligence
                 ),
             ],
-            v2_raw_btn("eco:rpg:profile", Some("Kembali"), Some("👤"), ButtonStyle::Secondary, false),
+            v2_raw_btn("eco:rpg:profile", Some(tr(lang, "Back", "Kembali")), Some("👤"), ButtonStyle::Secondary, false),
         ),
         v2_divider(),
     ];
@@ -256,6 +266,7 @@ pub fn render_pet_profile_v2(
     active: Option<&UserPet>,
     pets: &[UserPet],
     notice: Option<&str>,
+    lang: Lang,
 ) -> Vec<Component> {
     let body = if let Some(p) = active {
         let r = Rarity::from_str(&p.rarity);
@@ -266,7 +277,12 @@ pub fn render_pet_profile_v2(
             p.max_hp, p.attack, p.defense, p.speed, p.skill_name, p.hunger, p.happiness
         )
     } else {
-        "Kamu belum memiliki Virtual Pet! Klik **🕸️ Catch Pet** di bawah untuk menangkap pet pertamamu (120🪙).".to_string()
+        tr(
+            lang,
+            "You don't have a Virtual Pet yet! Click **🕸️ Catch Pet** below to catch your first pet (120🪙).",
+            "Kamu belum memiliki Virtual Pet! Klik **🕸️ Catch Pet** di bawah untuk menangkap pet pertamamu (120🪙).",
+        )
+        .to_string()
     };
 
     let list_txt = if pets.is_empty() {
@@ -280,7 +296,7 @@ pub fn render_pet_profile_v2(
                 format!("{mark} `#{}` **{}** `[{}]` Lv.{} (Stage {})", p.id, p.nickname, p.rarity, p.level, p.evolution_stage)
             })
             .collect();
-        format!("\n\n**Koleksi Pet ({}):**\n{}", pets.len(), rows.join("\n"))
+        format!("\n\n**{} ({}):**\n{}", tr(lang, "Pet Collection", "Koleksi Pet"), pets.len(), rows.join("\n"))
     };
 
     let mut children = vec![
@@ -321,7 +337,7 @@ pub fn render_pet_profile_v2(
             .collect();
         children.push(v2_action_row(vec![v2_select_text(
             "eco:pet:active",
-            "Ganti Active Pet...",
+            tr(lang, "Switch Active Pet...", "Ganti Active Pet..."),
             opts,
             false,
         )]));
@@ -335,6 +351,7 @@ pub fn render_cards_v2(
     album: &CardAlbumStats,
     pulls: Option<&[GachaPullItem]>,
     notice: Option<&str>,
+    lang: Lang,
 ) -> Vec<Component> {
     let banners = CardService::banners();
     let rates_info = banners
@@ -372,9 +389,17 @@ pub fn render_cards_v2(
                 format!("{} **{}** `[{}]` — ATK {} / DEF {} {new_tag}{pity_tag}", r.emoji(), c.name, c.rarity, c.attack, c.defense)
             })
             .collect();
-        children.push(v2_text(format!("**Hasil Pull:**\n{}", p_lines.join("\n"))));
+        children.push(v2_text(format!(
+            "**{}:**\n{}",
+            tr(lang, "Pull Results", "Hasil Pull"),
+            p_lines.join("\n")
+        )));
     } else if cards.is_empty() {
-        children.push(v2_text("Koleksi kartumu masih kosong! Lakukan **Gacha Pull** atau buka **Card Pack** di bawah."));
+        children.push(v2_text(tr(
+            lang,
+            "Your card collection is empty! Do a **Gacha Pull** or open a **Card Pack** below.",
+            "Koleksi kartumu masih kosong! Lakukan **Gacha Pull** atau buka **Card Pack** di bawah.",
+        )));
     } else {
         let list: Vec<String> = cards
             .iter()
@@ -405,6 +430,7 @@ pub fn render_guild_v2(
     members: &[GuildMemberProfile],
     wars: &[GuildWar],
     notice: Option<&str>,
+    lang: Lang,
 ) -> Vec<Component> {
     let mut children = Vec::new();
     if let Some((g, mem)) = guild_opt {
@@ -414,20 +440,24 @@ pub fn render_guild_v2(
             .take(8)
             .map(|m| {
                 format!(
-                    "• **{}** — {} (Kontribusi: {}🪙)",
+                    "• **{}** — {} ({}: {}🪙)",
                     m.display_name,
                     GuildRole::from_str(&m.role).label(),
+                    tr(lang, "Contribution", "Kontribusi"),
                     format_coins(m.contribution)
                 )
             })
             .collect();
-        let ann = g.announcement.as_deref().unwrap_or("Belum ada pengumuman.");
+        let ann = g.announcement.as_deref().unwrap_or(tr(lang, "No announcements yet.", "Belum ada pengumuman."));
         let war_line = wars
             .first()
             .map(|w| {
                 format!(
-                    "\n⚔️ **Guild War Terbaru (#{}):** Status `{}` • Skor {} vs {}",
-                    w.id, w.status, w.challenger_score, w.defender_score
+                    "\n⚔️ **{} (#{}):** Status `{}` • {}: {} vs {}",
+                    tr(lang, "Latest Guild War", "Guild War Terbaru"),
+                    w.id, w.status,
+                    tr(lang, "Score", "Skor"),
+                    w.challenger_score, w.defender_score
                 )
             })
             .unwrap_or_default();
@@ -436,30 +466,33 @@ pub fn render_guild_v2(
             vec![
                 format!("## 🛡️ [{}] {} — Level {}", g.tag, g.name, g.level),
                 format!(
-                    "Peranmu: **{}** • Member: **{}/{}**\n🏦 Treasury: **{}🪙** • 🏆 War Score: **{}** ({}W-{}L)\n📢 *\"{ann}\"*{war_line}",
-                    role.label(), members.len(), g.max_members, format_coins(g.treasury),
+                    "{}: **{}** • {}: **{}/{}**\n🏦 Treasury: **{}🪙** • 🏆 War Score: **{}** ({}W-{}L)\n📢 *\"{ann}\"*{war_line}",
+                    tr(lang, "Your Role", "Peranmu"),
+                    role.label(),
+                    tr(lang, "Members", "Member"),
+                    members.len(), g.max_members, format_coins(g.treasury),
                     g.war_score, g.war_wins, g.war_losses
                 ),
             ],
-            v2_raw_btn("eco:guild:deposit_modal", Some("Donasi Treasury"), Some("🪙"), ButtonStyle::Success, false),
+            v2_raw_btn("eco:guild:deposit_modal", Some(tr(lang, "Donate Treasury", "Donasi Treasury")), Some("🪙"), ButtonStyle::Success, false),
         ));
         children.push(v2_divider());
         if let Some(m) = notice {
             children.push(v2_text(m.to_string()));
             children.push(v2_divider());
         }
-        children.push(v2_text(format!("**Anggota Teratas:**\n{}", mem_lines.join("\n"))));
+        children.push(v2_text(format!("**{}:**\n{}", tr(lang, "Top Members", "Anggota Teratas"), mem_lines.join("\n"))));
         let mut row = vec![
             v2_btn("eco:guild:upgrade", "⬆️ Upgrade Guild", ButtonStyle::Primary, role < GuildRole::CoLeader),
             v2_btn("eco:guild:lb", "🏆 Guild Ranking", ButtonStyle::Secondary, false),
-            v2_btn("eco:guild:leave", "🚪 Keluar Guild", ButtonStyle::Danger, false),
+            v2_btn("eco:guild:leave", tr(lang, "🚪 Leave Guild", "🚪 Keluar Guild"), ButtonStyle::Danger, false),
         ];
         if let Some(active_war) = wars.iter().find(|w| w.status == "active") {
             row.insert(
                 0,
                 v2_btn(
                     format!("eco:gw:strike:{}", active_war.id),
-                    "⚔️ Serang Guild War!",
+                    tr(lang, "⚔️ Strike Guild War!", "⚔️ Serang Guild War!"),
                     ButtonStyle::Danger,
                     false,
                 ),
@@ -470,7 +503,7 @@ pub fn render_guild_v2(
                 0,
                 v2_btn(
                     format!("eco:gw:accept:{}", pending_war.id),
-                    "✅ Terima Guild War!",
+                    tr(lang, "✅ Accept Guild War!", "✅ Terima Guild War!"),
                     ButtonStyle::Success,
                     role < GuildRole::CoLeader,
                 ),
@@ -482,9 +515,13 @@ pub fn render_guild_v2(
         if let Some(m) = notice {
             children.push(v2_text(m.to_string()));
         } else {
-            children.push(v2_text("Kamu belum bergabung ke Guild. Gunakan `/guild create` (500🪙) atau `/guild join <nama/tag>` untuk bergabung!"));
+            children.push(v2_text(tr(
+                lang,
+                "You are not in a Guild yet. Use `/guild create` (500🪙) or `/guild join <name/tag>` to join!",
+                "Kamu belum bergabung ke Guild. Gunakan `/guild create` (500🪙) atau `/guild join <nama/tag>` untuk bergabung!",
+            )));
         }
-        children.push(v2_action_row(vec![v2_btn("eco:guild:lb", "🏆 Lihat Guild Leaderboard", ButtonStyle::Primary, false)]));
+        children.push(v2_action_row(vec![v2_btn("eco:guild:lb", tr(lang, "🏆 View Guild Leaderboard", "🏆 Lihat Guild Leaderboard"), ButtonStyle::Primary, false)]));
     }
     vec![v2_container(COLOR_PURPLE, children)]
 }
@@ -494,9 +531,10 @@ pub fn render_tournament_v2(
     players: &[TournamentPlayer],
     matches: &[TournamentMatch],
     notice: Option<&str>,
+    lang: Lang,
 ) -> Vec<Component> {
     let p_list = if players.is_empty() {
-        "Belum ada peserta.".to_string()
+        tr(lang, "No participants yet.", "Belum ada peserta.").to_string()
     } else {
         players
             .iter()
@@ -505,7 +543,11 @@ pub fn render_tournament_v2(
             .join("\n")
     };
     let m_list = if matches.is_empty() {
-        "Bracket akan dibuat otomatis saat turnamen dimulai.".to_string()
+        tr(
+            lang,
+            "Brackets will be generated automatically when the tournament starts.",
+            "Bracket akan dibuat otomatis saat turnamen dimulai.",
+        ).to_string()
     } else {
         matches
             .iter()
@@ -523,14 +565,15 @@ pub fn render_tournament_v2(
     let mut children = vec![
         v2_section_btn(
             vec![
-                format!("## 🏆 Turnamen #{} — {}", t.id, t.name),
+                format!("## 🏆 {} #{} — {}", tr(lang, "Tournament", "Turnamen"), t.id, t.name),
                 format!(
-                    "Game: `{}` • Format: `{}` • Status: **`{}`**\nPeserta: **{}/{}** • Entry: **{}🪙** • Prize Pool: **{}🪙**\nRules: *{}*",
-                    t.game_id, t.format, t.status, players.len(), t.max_players,
+                    "Game: `{}` • Format: `{}` • Status: **`{}`**\n{}: **{}/{}** • Entry: **{}🪙** • Prize Pool: **{}🪙**\nRules: *{}*",
+                    t.game_id, t.format, t.status, tr(lang, "Players", "Peserta"),
+                    players.len(), t.max_players,
                     format_coins(t.entry_fee), format_coins(t.reward_pool), t.rules
                 ),
             ],
-            v2_raw_btn(format!("eco:tour:join:{}", t.id), Some("Gabung"), Some("🎟️"), ButtonStyle::Success, t.status != "registration"),
+            v2_raw_btn(format!("eco:tour:join:{}", t.id), Some(tr(lang, "Join", "Gabung")), Some("🎟️"), ButtonStyle::Success, t.status != "registration"),
         ),
         v2_divider(),
     ];
@@ -538,22 +581,22 @@ pub fn render_tournament_v2(
         children.push(v2_text(m.to_string()));
         children.push(v2_divider());
     }
-    children.push(v2_text(format!("**Peserta:**\n{p_list}\n\n**Bracket / Matches:**\n{m_list}")));
+    children.push(v2_text(format!("**{}:**\n{p_list}\n\n**Bracket / Matches:**\n{m_list}", tr(lang, "Participants", "Peserta"))));
     children.push(v2_action_row(vec![
-        v2_btn(format!("eco:tour:start:{}", t.id), "🚀 Mulai Turnamen (Creator)", ButtonStyle::Primary, t.status != "registration"),
-        v2_btn(format!("eco:tour:leave:{}", t.id), "🚪 Keluar", ButtonStyle::Secondary, t.status != "registration"),
-        v2_btn(format!("eco:tour:cancel:{}", t.id), "❌ Batalkan & Refund", ButtonStyle::Danger, t.status == "finished" || t.status == "cancelled"),
+        v2_btn(format!("eco:tour:start:{}", t.id), tr(lang, "🚀 Start Tournament (Creator)", "🚀 Mulai Turnamen (Creator)"), ButtonStyle::Primary, t.status != "registration"),
+        v2_btn(format!("eco:tour:leave:{}", t.id), tr(lang, "🚪 Leave", "🚪 Keluar"), ButtonStyle::Secondary, t.status != "registration"),
+        v2_btn(format!("eco:tour:cancel:{}", t.id), tr(lang, "❌ Cancel & Refund", "❌ Batalkan & Refund"), ButtonStyle::Danger, t.status == "finished" || t.status == "cancelled"),
     ]));
     vec![v2_container(COLOR_GOLD, children)]
 }
 
-pub fn render_tournament_lb_v2(rows: &[TournamentLeaderboardRow]) -> Vec<Component> {
+pub fn render_tournament_lb_v2(rows: &[TournamentLeaderboardRow], lang: Lang) -> Vec<Component> {
     let body = if rows.is_empty() {
-        "Belum ada juara turnamen tercatat.".to_string()
+        tr(lang, "No tournament champions recorded yet.", "Belum ada juara turnamen tercatat.").to_string()
     } else {
         rows.iter()
             .enumerate()
-            .map(|(i, r)| format!("**#{} {}** — 🏆 {} Gelar ({}🪙)", i + 1, r.display_name, r.titles_won, format_coins(r.total_coins_won)))
+            .map(|(i, r)| format!("**#{} {}** — 🏆 {} {} ({}🪙)", i + 1, r.display_name, r.titles_won, tr(lang, "Titles", "Gelar"), format_coins(r.total_coins_won)))
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -572,9 +615,14 @@ pub fn render_marketplace_v2(
     history: &[MarketTransaction],
     player: &Player,
     notice: Option<&str>,
+    lang: Lang,
 ) -> Vec<Component> {
     let list_txt = if listings.is_empty() {
-        "Marketplace sedang kosong! Gunakan `/market sell` untuk menjual item, pet, kartu, atau equipment.".to_string()
+        tr(
+            lang,
+            "The Marketplace is empty! Use `/market sell` to list items, pets, cards, or equipment.",
+            "Marketplace sedang kosong! Gunakan `/market sell` untuk menjual item, pet, kartu, atau equipment.",
+        ).to_string()
     } else {
         listings
             .iter()
@@ -582,8 +630,8 @@ pub fn render_marketplace_v2(
             .map(|l| {
                 let r = Rarity::from_str(&l.rarity);
                 format!(
-                    "`#{}` {} **{}** `[{}]` — **{}🪙** (Penjual: <@{}>)",
-                    l.id, r.emoji(), l.title, l.item_category, format_coins(l.price), l.seller_id
+                    "`#{}` {} **{}** `[{}]` — **{}🪙** ({}: <@{}>)",
+                    l.id, r.emoji(), l.title, l.item_category, format_coins(l.price), tr(lang, "Seller", "Penjual"), l.seller_id
                 )
             })
             .collect::<Vec<_>>()
@@ -596,16 +644,19 @@ pub fn render_marketplace_v2(
         let h: Vec<String> = history
             .iter()
             .take(3)
-            .map(|t| format!("• `{}` terjual **{}🪙** (pajak {}🪙)", t.item_key, format_coins(t.price), format_coins(t.tax_paid)))
+            .map(|t| format!("• `{}` {} **{}🪙** ({} {}🪙)", t.item_key, tr(lang, "sold for", "terjual"), format_coins(t.price), tr(lang, "tax", "pajak"), format_coins(t.tax_paid)))
             .collect();
-        format!("\n\n**Transaksi Terbaru:**\n{}", h.join("\n"))
+        format!("\n\n**{}:**\n{}", tr(lang, "Recent Transactions", "Transaksi Terbaru"), h.join("\n"))
     };
 
     let mut children = vec![
         v2_section_btn(
             vec![
                 "## 🏪 VEXORA Player Marketplace".to_string(),
-                format!("🪙 Saldo Wallet: **{} Coins** • Pajak Pasar: **5%** (Anti-Scam & Atomic)", format_coins(player.wallet)),
+                match lang {
+                    Lang::En => format!("🪙 Wallet Balance: **{} Coins** • Market Tax: **5%** (Atomic & Anti-Scam)", format_coins(player.wallet)),
+                    Lang::Id => format!("🪙 Saldo Wallet: **{} Coins** • Pajak Pasar: **5%** (Anti-Scam & Atomic)", format_coins(player.wallet)),
+                },
             ],
             v2_raw_btn("eco:mkt:refresh", Some("Refresh"), Some("🔄"), ButtonStyle::Secondary, false),
         ),
@@ -618,12 +669,13 @@ pub fn render_marketplace_v2(
     children.push(v2_text(format!("{list_txt}{hist_txt}")));
 
     if !listings.is_empty() {
+        let buy_word = tr(lang, "Buy", "Beli");
         let buy_opts: Vec<_> = listings
             .iter()
             .take(25)
             .map(|l| {
                 v2_select_option(
-                    format!("Beli #{} {} ({}🪙)", l.id, l.title, format_coins(l.price)),
+                    format!("{buy_word} #{} {} ({}🪙)", l.id, l.title, format_coins(l.price)),
                     l.id.to_string(),
                     Some(&l.item_category),
                     Some("🛒"),
@@ -633,7 +685,7 @@ pub fn render_marketplace_v2(
             .collect();
         children.push(v2_action_row(vec![v2_select_text(
             "eco:mkt:buy_sel",
-            "Pilih listing untuk langsung dibeli...",
+            tr(lang, "Select a listing to buy instantly...", "Pilih listing untuk langsung dibeli..."),
             buy_opts,
             false,
         )]));
@@ -642,7 +694,7 @@ pub fn render_marketplace_v2(
     vec![v2_container(COLOR_CYAN, children)]
 }
 
-pub fn render_quests_v2(quests: &[UserQuest], filter: &str, notice: Option<&str>) -> Vec<Component> {
+pub fn render_quests_v2(quests: &[UserQuest], filter: &str, notice: Option<&str>, lang: Lang) -> Vec<Component> {
     let filtered: Vec<&UserQuest> = quests
         .iter()
         .filter(|q| filter == "all" || q.cadence == filter)
@@ -656,17 +708,18 @@ pub fn render_quests_v2(quests: &[UserQuest], filter: &str, notice: Option<&str>
                 .map(|d| format!("{}🪙 + {} XP + {} BP", d.reward_coins, d.reward_xp, d.reward_bp_exp))
                 .unwrap_or_default();
             let status = if q.claimed != 0 {
-                "✅ Diklaim"
+                tr(lang, "✅ Claimed", "✅ Diklaim")
             } else if q.completed != 0 {
-                "🎁 SIAP KLAIM"
+                tr(lang, "🎁 READY TO CLAIM", "🎁 SIAP KLAIM")
             } else {
-                "⏳ Progres"
+                tr(lang, "⏳ In Progress", "⏳ Progres")
             };
             let bar = mini_progress_bar(q.progress, q.target, 8);
             format!(
-                "**[{}]** {} `[{status}]`\n└ {bar} • Hadiah: {rw}",
+                "**[{}]** {} `[{status}]`\n└ {bar} • {}: {rw}",
                 q.cadence.to_ascii_uppercase(),
-                title
+                title,
+                tr(lang, "Reward", "Hadiah")
             )
         })
         .collect();
@@ -676,9 +729,9 @@ pub fn render_quests_v2(quests: &[UserQuest], filter: &str, notice: Option<&str>
         v2_section_btn(
             vec![
                 "## 📜 VEXORA Integrated Quests".to_string(),
-                format!("Filter: **{filter}** • Hadiah Siap Klaim: **{claimable}**"),
+                format!("Filter: **{filter}** • {}: **{claimable}**", tr(lang, "Ready to Claim", "Hadiah Siap Klaim")),
             ],
-            v2_raw_btn("eco:quest:claim", Some(&format!("Klaim Semua ({claimable})")), Some("🎁"), ButtonStyle::Success, claimable == 0),
+            v2_raw_btn("eco:quest:claim", Some(&format!("{} ({claimable})", tr(lang, "Claim All", "Klaim Semua"))), Some("🎁"), ButtonStyle::Success, claimable == 0),
         ),
         v2_divider(),
     ];
@@ -690,15 +743,19 @@ pub fn render_quests_v2(quests: &[UserQuest], filter: &str, notice: Option<&str>
     children.push(v2_action_row(vec![
         v2_btn("eco:quest:filter:daily", "📅 Daily", ButtonStyle::Primary, filter == "daily"),
         v2_btn("eco:quest:filter:weekly", "📆 Weekly", ButtonStyle::Primary, filter == "weekly"),
-        v2_btn("eco:quest:filter:all", "📋 Semua", ButtonStyle::Secondary, filter == "all"),
+        v2_btn("eco:quest:filter:all", tr(lang, "📋 All", "📋 Semua"), ButtonStyle::Secondary, filter == "all"),
         v2_btn("eco:quest:reroll", "🔄 Reroll Daily", ButtonStyle::Secondary, false),
     ]));
     vec![v2_container(COLOR_BLUE, children)]
 }
 
-pub fn render_battlepass_v2(bp: &UserBattlePass, notice: Option<&str>) -> Vec<Component> {
+pub fn render_battlepass_v2(bp: &UserBattlePass, notice: Option<&str>, lang: Lang) -> Vec<Component> {
     let bar = xp_progress_bar(bp.exp, BattlePassService::EXP_PER_TIER, 10);
-    let prem_badge = if bp.is_premium != 0 { "👑 PREMIUM AKTIF" } else { "🆓 FREE TRACK" };
+    let prem_badge = if bp.is_premium != 0 {
+        tr(lang, "👑 PREMIUM ACTIVE", "👑 PREMIUM AKTIF")
+    } else {
+        "🆓 FREE TRACK"
+    };
     let free_claimed: Vec<i64> = serde_json::from_str(&bp.claimed_free_tiers).unwrap_or_default();
     let prem_claimed: Vec<i64> = serde_json::from_str(&bp.claimed_premium_tiers).unwrap_or_default();
 
@@ -718,7 +775,7 @@ pub fn render_battlepass_v2(bp: &UserBattlePass, notice: Option<&str>) -> Vec<Co
                 "## 🎫 Battle Pass — Season 1: Neon Awakening".to_string(),
                 format!("Level **{}/{}** • `{prem_badge}`\n{bar}", bp.level, BattlePassService::MAX_TIER),
             ],
-            v2_raw_btn("eco:bp:claim", Some("Klaim Semua Reward"), Some("🎁"), ButtonStyle::Success, false),
+            v2_raw_btn("eco:bp:claim", Some(tr(lang, "Claim All Rewards", "Klaim Semua Reward")), Some("🎁"), ButtonStyle::Success, false),
         ),
         v2_divider(),
     ];
@@ -729,7 +786,7 @@ pub fn render_battlepass_v2(bp: &UserBattlePass, notice: Option<&str>) -> Vec<Co
     children.push(v2_text(tier_preview.join("\n")));
     children.push(v2_action_row(vec![
         v2_btn("eco:bp:unlock", "👑 Upgrade Premium (2,500🪙)", ButtonStyle::Primary, bp.is_premium != 0),
-        v2_btn("eco:quest:filter:all", "📜 Lihat Quests", ButtonStyle::Secondary, false),
+        v2_btn("eco:quest:filter:all", tr(lang, "📜 View Quests", "📜 Lihat Quests"), ButtonStyle::Secondary, false),
     ]));
     vec![v2_container(COLOR_PURPLE, children)]
 }
@@ -739,11 +796,16 @@ pub fn render_event_v2(
     part: Option<&EventParticipant>,
     lb: &[(String, i64, i64)],
     notice: Option<&str>,
+    lang: Lang,
 ) -> Vec<Component> {
     let Some(ev) = ev else {
         return vec![v2_container(
             COLOR_BLUE,
-            vec![v2_text("## 🎉 Seasonal Events\nSaat ini belum ada event musiman yang aktif.")],
+            vec![v2_text(tr(
+                lang,
+                "## 🎉 Seasonal Events\nThere are currently no active seasonal events.",
+                "## 🎉 Seasonal Events\nSaat ini belum ada event musiman yang aktif.",
+            ))],
         )];
     };
     let rem = (ev.ends_at - now_unix()).max(0);
@@ -752,7 +814,7 @@ pub fn render_event_v2(
     let my_pts = part.map(|p| p.event_points).unwrap_or(0);
 
     let lb_str = if lb.is_empty() {
-        "Belum ada partisipan.".to_string()
+        tr(lang, "No participants yet.", "Belum ada partisipan.").to_string()
     } else {
         lb.iter()
             .take(5)
@@ -779,12 +841,18 @@ pub fn render_event_v2(
         v2_section_btn(
             vec![
                 format!("## 🎉 {} `({})`", ev.name, ev.theme),
-                format!(
-                    "{}\n⏳ Berakhir dalam: **{}** • Saldo Tokenmu: **{} {}** (Skor: {})\n\n👹 **Event Boss — {}**\nHP: {boss_bar}",
-                    ev.description, format_duration(rem), my_tokens, ev.currency_name, my_pts, ev.boss_name
-                ),
+                match lang {
+                    Lang::En => format!(
+                        "{}\n⏳ Ends in: **{}** • Your Tokens: **{} {}** (Score: {})\n\n👹 **Event Boss — {}**\nHP: {boss_bar}",
+                        ev.description, format_duration_lang(rem, lang), my_tokens, ev.currency_name, my_pts, ev.boss_name
+                    ),
+                    Lang::Id => format!(
+                        "{}\n⏳ Berakhir dalam: **{}** • Saldo Tokenmu: **{} {}** (Skor: {})\n\n👹 **Event Boss — {}**\nHP: {boss_bar}",
+                        ev.description, format_duration_lang(rem, lang), my_tokens, ev.currency_name, my_pts, ev.boss_name
+                    ),
+                },
             ],
-            v2_raw_btn("eco:ev:boss", Some("Serang Event Boss"), Some("⚔️"), ButtonStyle::Danger, false),
+            v2_raw_btn("eco:ev:boss", Some(tr(lang, "Attack Event Boss", "Serang Event Boss")), Some("⚔️"), ButtonStyle::Danger, false),
         ),
         v2_divider(),
     ];
@@ -795,7 +863,7 @@ pub fn render_event_v2(
     children.push(v2_text(format!("**Top Event Contributors:**\n{lb_str}")));
     children.push(v2_action_row(vec![v2_select_text(
         "eco:ev:shop_sel",
-        "Tukar Event Token di Event Shop...",
+        tr(lang, "Redeem Event Tokens in Event Shop...", "Tukar Event Token di Event Shop..."),
         shop_opts,
         false,
     )]));
@@ -807,6 +875,7 @@ pub fn render_prestige_v2(
     history: &[PrestigeHistory],
     lb: &[Player],
     notice: Option<&str>,
+    lang: Lang,
 ) -> Vec<Component> {
     let badge = player.prestige_badge.as_deref().unwrap_or("🌱");
     let title = player.active_title.as_deref().unwrap_or("Challenger");
@@ -832,15 +901,24 @@ pub fn render_prestige_v2(
         v2_section_btn(
             vec![
                 format!("## {badge} VEXORA Prestige System — {}", player.display_name),
-                format!(
-                    "Prestige Level: **{}** • Title: **`{title}`**\nBonus Permanen: **+{}%** Coins & XP\nLevel Saat Ini: **{}** (Minimal Lv.{} untuk Prestige berikutnya)\n\n*Catatan: Prestige hanya me-reset Level ke 1 & XP ke 0; semua Item, Pet, Kartu, RPG & Riwayat tetap aman!*",
-                    player.prestige_level,
-                    player.prestige_bonus_pct,
-                    player.level,
-                    crate::progression::PrestigeService::MIN_PRESTIGE_LEVEL
-                ),
+                match lang {
+                    Lang::En => format!(
+                        "Prestige Level: **{}** • Title: **`{title}`**\nPermanent Bonus: **+{}%** Coins & XP\nCurrent Level: **{}** (Minimum Lv.{} for next Prestige)\n\n*Note: Prestige only resets Level to 1 & XP to 0; all Items, Pets, Cards, RPG & History stay safe!*",
+                        player.prestige_level,
+                        player.prestige_bonus_pct,
+                        player.level,
+                        crate::progression::PrestigeService::MIN_PRESTIGE_LEVEL
+                    ),
+                    Lang::Id => format!(
+                        "Prestige Level: **{}** • Title: **`{title}`**\nBonus Permanen: **+{}%** Coins & XP\nLevel Saat Ini: **{}** (Minimal Lv.{} untuk Prestige berikutnya)\n\n*Catatan: Prestige hanya me-reset Level ke 1 & XP ke 0; semua Item, Pet, Kartu, RPG & Riwayat tetap aman!*",
+                        player.prestige_level,
+                        player.prestige_bonus_pct,
+                        player.level,
+                        crate::progression::PrestigeService::MIN_PRESTIGE_LEVEL
+                    ),
+                },
             ],
-            v2_raw_btn("eco:prestige:confirm", Some("Konfirmasi Prestige!"), Some("🔱"), ButtonStyle::Danger, !can_prestige),
+            v2_raw_btn("eco:prestige:confirm", Some(tr(lang, "Confirm Prestige!", "Konfirmasi Prestige!")), Some("🔱"), ButtonStyle::Danger, !can_prestige),
         ),
         v2_divider(),
     ];
@@ -849,8 +927,10 @@ pub fn render_prestige_v2(
         children.push(v2_divider());
     }
     children.push(v2_text(format!(
-        "**Riwayat Prestige:** {} kali\n\n**Prestige Leaderboard:**\n{}",
+        "**{}:** {} {}\n\n**Prestige Leaderboard:**\n{}",
+        tr(lang, "Prestige History", "Riwayat Prestige"),
         history.len(),
+        tr(lang, "time(s)", "kali"),
         lb_lines.join("\n")
     )));
     vec![v2_container(COLOR_PURPLE, children)]

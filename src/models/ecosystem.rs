@@ -564,6 +564,7 @@ pub struct UserSettings {
     pub notifications_enabled: i64,
     pub trade_enabled: i64,
     pub showcase_card_id: Option<String>,
+    pub language: String,
     pub updated_at: i64,
 }
 

@@ -1,8 +1,8 @@
-﻿use crate::database::Database;
+use crate::database::Database;
 use crate::models::{GameId, GameOutcome, VexoraError, VexoraResult};
 use crate::utils::formatting::format_coins;
 use crate::utils::theme::{
-    COLOR_BLUE, COLOR_DANGER, COLOR_GOLD, COLOR_PURPLE, COLOR_SUCCESS, format_reward_block,
+    COLOR_BLUE, COLOR_DANGER, COLOR_GOLD, COLOR_PURPLE, COLOR_SUCCESS, format_reward_block_lang,
     v2_action_row, v2_btn, v2_container, v2_divider, v2_raw_btn, v2_section_btn, v2_text,
 };
 use rand::RngExt;
@@ -83,6 +83,7 @@ pub fn create_rps(id: String, p1: PlayerInfo, p2: Option<PlayerInfo>, wager: i64
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::Rps(RpsState {
             picks: HashMap::new(),
             vs_ai,
@@ -233,7 +234,7 @@ pub fn render_rps(session: &GameSession) -> Vec<Component> {
         children.push(v2_divider());
         if st.vs_ai {
             if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-                children.push(v2_text(format_reward_block(sum)));
+                children.push(v2_text(format_reward_block_lang(sum, session.lang)));
             }
         } else {
             children.push(multi_summary_text(session));
@@ -366,6 +367,7 @@ pub async fn create_blackjack(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::Blackjack(st),
     };
 
@@ -524,7 +526,7 @@ pub fn render_blackjack(session: &GameSession) -> Vec<Component> {
             children.push(v2_text(msg.clone()));
         }
         if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-            children.push(v2_text(format_reward_block(sum)));
+            children.push(v2_text(format_reward_block_lang(sum, session.lang)));
         }
         children.push(v2_action_row(rematch_and_menu_buttons(session)));
     } else {
@@ -640,6 +642,7 @@ pub async fn create_slots(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::SlotMachine(SlotsState {
             reels,
             bet,
@@ -679,7 +682,7 @@ pub fn render_slots(session: &GameSession) -> Vec<Component> {
     ];
     if let Some(sum) = session.last_rewards.get(&session.owner_id) {
         children.push(v2_divider());
-        children.push(v2_text(format_reward_block(sum)));
+        children.push(v2_text(format_reward_block_lang(sum, session.lang)));
     }
     children.push(v2_action_row(rematch_and_menu_buttons(session)));
 
@@ -723,6 +726,7 @@ pub fn create_coinflip(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::CoinFlip(CoinFlipState {
             vs_ai,
             calls: HashMap::new(),
@@ -862,7 +866,7 @@ pub fn render_coinflip(session: &GameSession) -> Vec<Component> {
     if session.finished {
         if st.vs_ai {
             if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-                children.push(v2_text(format_reward_block(sum)));
+                children.push(v2_text(format_reward_block_lang(sum, session.lang)));
             }
         } else {
             children.push(multi_summary_text(session));
@@ -911,6 +915,7 @@ pub fn create_dice(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::DiceRoll(DiceState {
             vs_ai,
             rolls: HashMap::new(),
@@ -1101,7 +1106,7 @@ pub fn render_dice(session: &GameSession) -> Vec<Component> {
     if session.finished {
         if st.vs_ai {
             if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-                children.push(v2_text(format_reward_block(sum)));
+                children.push(v2_text(format_reward_block_lang(sum, session.lang)));
             }
         } else {
             children.push(multi_summary_text(session));

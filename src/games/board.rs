@@ -1,8 +1,8 @@
-﻿use crate::database::Database;
+use crate::database::Database;
 use crate::models::{GameId, GameOutcome, VexoraError, VexoraResult};
 use crate::utils::formatting::format_coins;
 use crate::utils::theme::{
-    COLOR_BLUE, COLOR_DANGER, COLOR_PURPLE, COLOR_SUCCESS, format_reward_block, v2_action_row,
+    COLOR_BLUE, COLOR_DANGER, COLOR_PURPLE, COLOR_SUCCESS, format_reward_block_lang, v2_action_row,
     v2_btn, v2_container, v2_divider, v2_raw_btn, v2_section_btn, v2_text,
 };
 use rand::RngExt;
@@ -65,6 +65,7 @@ pub fn create_tictactoe(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::TicTacToe(TicTacToeState::new(vs_ai)),
     }
 }
@@ -266,7 +267,7 @@ pub fn render_tictactoe(session: &GameSession) -> Vec<Component> {
         children.push(v2_divider());
         if st.vs_ai {
             if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-                children.push(v2_text(format_reward_block(sum)));
+                children.push(v2_text(format_reward_block_lang(sum, session.lang)));
             }
         } else {
             children.push(multi_summary_text(session));
@@ -398,6 +399,7 @@ pub fn create_minesweeper(id: String, p1: PlayerInfo, wager: i64, mines: usize) 
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::Minesweeper(MinesweeperState::new(mines)),
     }
 }
@@ -570,7 +572,7 @@ pub fn render_minesweeper(session: &GameSession) -> Vec<Component> {
 
     if session.finished {
         if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-            children.push(v2_text(format_reward_block(sum)));
+            children.push(v2_text(format_reward_block_lang(sum, session.lang)));
         }
         children.push(v2_action_row(rematch_and_menu_buttons(session)));
     } else {
@@ -717,6 +719,7 @@ pub fn create_connect4(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::ConnectFour(ConnectFourState::new(vs_ai)),
     }
 }
@@ -886,7 +889,7 @@ pub fn render_connect4(session: &GameSession) -> Vec<Component> {
         children.push(v2_divider());
         if st.vs_ai {
             if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-                children.push(v2_text(format_reward_block(sum)));
+                children.push(v2_text(format_reward_block_lang(sum, session.lang)));
             }
         } else {
             children.push(multi_summary_text(session));
@@ -947,6 +950,7 @@ pub fn create_memory(id: String, p1: PlayerInfo) -> GameSession {
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::MemoryMatch(MemoryState::new()),
     }
 }
@@ -1077,7 +1081,7 @@ pub fn render_memory(session: &GameSession) -> Vec<Component> {
 
     if session.finished {
         if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-            children.push(v2_text(format_reward_block(sum)));
+            children.push(v2_text(format_reward_block_lang(sum, session.lang)));
         }
         children.push(v2_action_row(rematch_and_menu_buttons(session)));
     }

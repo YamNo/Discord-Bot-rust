@@ -6,7 +6,7 @@ pub mod game;
 pub mod multiplayer;
 pub mod player;
 
-pub use achievement::{ACHIEVEMENTS, AchievementDef, AchievementStatus};
+pub use achievement::{ACHIEVEMENTS, AchievementDef, AchievementStatus, achievement_description_lang};
 pub use economy::{EconomyReceipt, ItemKind, SHOP_ITEMS, ShopItem, find_shop_item};
 pub use ecosystem::*;
 pub use error::{VexoraError, VexoraResult};

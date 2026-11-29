@@ -14,6 +14,7 @@ use crate::rpg::{RpgBattleManager, RpgService};
 use crate::tournaments::TournamentService;
 use crate::utils::formatting::format_coins;
 use crate::utils::theme::{COLOR_PURPLE, v2_container, v2_response, v2_text};
+use crate::utils::{Lang, tr};
 use twilight_model::{
     application::{
         command::{Command, CommandType},
@@ -318,6 +319,7 @@ pub async fn handle_ecosystem_command(
     data: &CommandData,
     actor_id: &str,
     player: &Player,
+    lang: Lang,
 ) -> VexoraResult<Option<InteractionResponse>> {
     let (sub, opts) = subcommand_parts(data);
 
@@ -330,97 +332,101 @@ pub async fn handle_ecosystem_command(
                     .unwrap_or(RpgClass::Warrior);
                 let ch = RpgService::create_character(db, actor_id, name, class).await?;
                 let stats = RpgService::computed_stats(db, &ch).await?;
-                v2_response(ecosystem_views::render_rpg_profile_v2(
-                    &ch,
-                    &stats,
-                    Some(&format!("✨ Karakter **{}** (`{}`) berhasil dibuat!", ch.name, class.title())),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("✨ Character **{}** (`{}`) created!", ch.name, class.title()),
+                    Lang::Id => format!("✨ Karakter **{}** (`{}`) berhasil dibuat!", ch.name, class.title()),
+                };
+                v2_response(ecosystem_views::render_rpg_profile_v2(&ch, &stats, Some(&msg), lang))
             }
             "profile" => {
                 let ch = RpgService::require_character(db, actor_id).await?;
                 let stats = RpgService::computed_stats(db, &ch).await?;
-                v2_response(ecosystem_views::render_rpg_profile_v2(&ch, &stats, None))
+                v2_response(ecosystem_views::render_rpg_profile_v2(&ch, &stats, None, lang))
             }
             "adventure" => {
                 let zone = sub_str(opts, "zone")
                     .map(RpgZone::from_str)
                     .unwrap_or(RpgZone::World);
                 let battle = RpgService::start_battle(db, rpg_mgr, actor_id, zone, false, false).await?;
-                v2_response(ecosystem_views::render_rpg_battle_v2(&battle))
+                v2_response(ecosystem_views::render_rpg_battle_v2(&battle, lang))
             }
             "dungeon" => {
                 let battle =
                     RpgService::start_battle(db, rpg_mgr, actor_id, RpgZone::Dungeon, false, false).await?;
-                v2_response(ecosystem_views::render_rpg_battle_v2(&battle))
+                v2_response(ecosystem_views::render_rpg_battle_v2(&battle, lang))
             }
             "battle" => {
                 let boss = sub_bool(opts, "boss").unwrap_or(false);
                 let ch = RpgService::require_character(db, actor_id).await?;
                 let zone = RpgZone::from_str(&ch.current_zone);
                 let battle = RpgService::start_battle(db, rpg_mgr, actor_id, zone, boss, false).await?;
-                v2_response(ecosystem_views::render_rpg_battle_v2(&battle))
+                v2_response(ecosystem_views::render_rpg_battle_v2(&battle, lang))
             }
             "inventory" | "equipment" => {
                 let ch = RpgService::require_character(db, actor_id).await?;
                 let eq = RpgService::get_equipment(db, actor_id).await?;
                 let inv = RpgService::get_inventory(db, actor_id).await?;
-                v2_response(ecosystem_views::render_rpg_equipment_v2(&ch, &eq, &inv, None))
+                v2_response(ecosystem_views::render_rpg_equipment_v2(&ch, &eq, &inv, None, lang))
             }
             "skill" => {
                 let mut notice = None;
                 if let Some(stat) = sub_str(opts, "stat") {
                     RpgService::allocate_skill_point(db, actor_id, stat).await?;
-                    notice = Some(format!("⚡ Skill Point dialokasikan ke **{stat}**!"));
+                    notice = Some(match lang {
+                        Lang::En => format!("⚡ Skill Point allocated to **{stat}**!"),
+                        Lang::Id => format!("⚡ Skill Point dialokasikan ke **{stat}**!"),
+                    });
                 }
                 let ch = RpgService::require_character(db, actor_id).await?;
-                v2_response(ecosystem_views::render_rpg_skills_v2(&ch, notice.as_deref()))
+                v2_response(ecosystem_views::render_rpg_skills_v2(&ch, notice.as_deref(), lang))
             }
-            _ => return Err(VexoraError::Validation("Subcommand RPG tidak valid.".into())),
+            _ => return Err(VexoraError::Validation(tr(lang, "Invalid RPG subcommand.", "Subcommand RPG tidak valid.").into())),
         },
 
         "pet" => match sub {
             "catch" => {
                 let caught = PetService::catch_pet(db, actor_id).await?;
                 let pets = PetService::list_pets(db, actor_id).await?;
-                v2_response(ecosystem_views::render_pet_profile_v2(
-                    Some(&caught),
-                    &pets,
-                    Some(&format!("🎉 Kamu menangkap **{}** (`{}`)!", caught.nickname, caught.rarity)),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("🎉 You caught **{}** (`{}`)!", caught.nickname, caught.rarity),
+                    Lang::Id => format!("🎉 Kamu menangkap **{}** (`{}`)!", caught.nickname, caught.rarity),
+                };
+                v2_response(ecosystem_views::render_pet_profile_v2(Some(&caught), &pets, Some(&msg), lang))
             }
             "collection" | "profile" => {
                 let pets = PetService::list_pets(db, actor_id).await?;
                 let active = pets.first();
-                v2_response(ecosystem_views::render_pet_profile_v2(active, &pets, None))
+                v2_response(ecosystem_views::render_pet_profile_v2(active, &pets, None, lang))
             }
             "train" => {
                 let (pet, lvl) = PetService::train_pet(db, actor_id, None).await?;
                 let pets = PetService::list_pets(db, actor_id).await?;
-                let msg = if lvl {
-                    format!("🏋️ **{}** berlatih keras & **NAIK KE LEVEL {}**!", pet.nickname, pet.level)
-                } else {
-                    format!("🏋️ **{}** berlatih (+75 EXP)!", pet.nickname)
+                let msg = match (lang, lvl) {
+                    (Lang::En, true) => format!("🏋️ **{}** trained hard & **LEVELED UP TO {}**!", pet.nickname, pet.level),
+                    (Lang::En, false) => format!("🏋️ **{}** trained (+75 EXP)!", pet.nickname),
+                    (Lang::Id, true) => format!("🏋️ **{}** berlatih keras & **NAIK KE LEVEL {}**!", pet.nickname, pet.level),
+                    (Lang::Id, false) => format!("🏋️ **{}** berlatih (+75 EXP)!", pet.nickname),
                 };
-                v2_response(ecosystem_views::render_pet_profile_v2(Some(&pet), &pets, Some(&msg)))
+                v2_response(ecosystem_views::render_pet_profile_v2(Some(&pet), &pets, Some(&msg), lang))
             }
             "feed" => {
                 let pet = PetService::feed_pet(db, actor_id, None).await?;
                 let _ = QuestService::advance(db, actor_id, "d_feed_1", 1).await;
                 let pets = PetService::list_pets(db, actor_id).await?;
-                v2_response(ecosystem_views::render_pet_profile_v2(
-                    Some(&pet),
-                    &pets,
-                    Some(&format!("🍖 **{}** kenyang & bahagia (+30 EXP)!", pet.nickname)),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("🍖 **{}** is full & happy (+30 EXP)!", pet.nickname),
+                    Lang::Id => format!("🍖 **{}** kenyang & bahagia (+30 EXP)!", pet.nickname),
+                };
+                v2_response(ecosystem_views::render_pet_profile_v2(Some(&pet), &pets, Some(&msg), lang))
             }
             "evolve" => {
                 let pet = PetService::evolve_pet(db, actor_id, None).await?;
                 let pets = PetService::list_pets(db, actor_id).await?;
-                v2_response(ecosystem_views::render_pet_profile_v2(
-                    Some(&pet),
-                    &pets,
-                    Some(&format!("✨ **EVOLUSI BERHASIL!** Kini **{}** berada di Stage {}!", pet.nickname, pet.evolution_stage)),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("✨ **EVOLUTION SUCCESS!** **{}** is now Stage {}!", pet.nickname, pet.evolution_stage),
+                    Lang::Id => format!("✨ **EVOLUSI BERHASIL!** Kini **{}** berada di Stage {}!", pet.nickname, pet.evolution_stage),
+                };
+                v2_response(ecosystem_views::render_pet_profile_v2(Some(&pet), &pets, Some(&msg), lang))
             }
             "battle" => {
                 let mode = sub_str(opts, "mode").unwrap_or("pve");
@@ -429,14 +435,19 @@ pub async fn handle_ecosystem_command(
                     PetService::battle(db, actor_id, mode, opp.as_deref()).await?;
                 let pets = PetService::list_pets(db, actor_id).await?;
                 let active = pets.first();
-                let res = if won { "🏆 **MENANG!**" } else { "💨 **KALAH!**" };
+                let res = if won {
+                    tr(lang, "🏆 **VICTORY!**", "🏆 **MENANG!**")
+                } else {
+                    tr(lang, "💨 **DEFEAT!**", "💨 **KALAH!**")
+                };
                 v2_response(ecosystem_views::render_pet_profile_v2(
                     active,
                     &pets,
                     Some(&format!("{res} (+{coins}🪙, +{exp} Pet EXP)\n{log}")),
+                    lang,
                 ))
             }
-            _ => return Err(VexoraError::Validation("Subcommand Pet tidak valid.".into())),
+            _ => return Err(VexoraError::Validation(tr(lang, "Invalid Pet subcommand.", "Subcommand Pet tidak valid.").into())),
         },
 
         "tournament" => match sub {
@@ -459,7 +470,12 @@ pub async fn handle_ecosystem_command(
                     &t,
                     &players,
                     &matches,
-                    Some("🎉 Turnamen berhasil dibuat! Bagikan ID turnamen ini agar pemain dapat bergabung."),
+                    Some(tr(
+                        lang,
+                        "🎉 Tournament created! Share this tournament ID so players can join.",
+                        "🎉 Turnamen berhasil dibuat! Bagikan ID turnamen ini agar pemain dapat bergabung.",
+                    )),
+                    lang,
                 ))
             }
             "join" => {
@@ -472,7 +488,8 @@ pub async fn handle_ecosystem_command(
                     &t,
                     &players,
                     &matches,
-                    Some("🎟️ Berhasil mendaftar di turnamen!"),
+                    Some(tr(lang, "🎟️ Successfully registered for the tournament!", "🎟️ Berhasil mendaftar di turnamen!")),
+                    lang,
                 ))
             }
             "leave" => {
@@ -485,7 +502,12 @@ pub async fn handle_ecosystem_command(
                     &t,
                     &players,
                     &matches,
-                    Some("🚪 Kamu keluar dari turnamen (biaya masuk dikembalikan jika ada)."),
+                    Some(tr(
+                        lang,
+                        "🚪 You left the tournament (entry fee refunded if applicable).",
+                        "🚪 Kamu keluar dari turnamen (biaya masuk dikembalikan jika ada).",
+                    )),
+                    lang,
                 ))
             }
             "bracket" => {
@@ -495,19 +517,23 @@ pub async fn handle_ecosystem_command(
                         let list = TournamentService::list_tournaments(db).await?;
                         list.first()
                             .map(|t| t.id)
-                            .ok_or_else(|| VexoraError::NotFound("Belum ada turnamen yang dibuat. Buat dengan `/tournament create`!".into()))?
+                            .ok_or_else(|| VexoraError::NotFound(tr(
+                                lang,
+                                "No tournaments created yet. Create one with `/tournament create`!",
+                                "Belum ada turnamen yang dibuat. Buat dengan `/tournament create`!",
+                            ).into()))?
                     }
                 };
                 let t = TournamentService::get_tournament(db, tid).await?;
                 let players = TournamentService::list_players(db, tid).await?;
                 let matches = TournamentService::list_matches(db, tid).await?;
-                v2_response(ecosystem_views::render_tournament_v2(&t, &players, &matches, None))
+                v2_response(ecosystem_views::render_tournament_v2(&t, &players, &matches, None, lang))
             }
             "leaderboard" => {
                 let lb = TournamentService::leaderboard(db).await?;
-                v2_response(ecosystem_views::render_tournament_lb_v2(&lb))
+                v2_response(ecosystem_views::render_tournament_lb_v2(&lb, lang))
             }
-            _ => return Err(VexoraError::Validation("Subcommand Tournament tidak valid.".into())),
+            _ => return Err(VexoraError::Validation(tr(lang, "Invalid Tournament subcommand.", "Subcommand Tournament tidak valid.").into())),
         },
 
         "guild" => match sub {
@@ -517,12 +543,11 @@ pub async fn handle_ecosystem_command(
                 let g = GuildService::create_guild(db, actor_id, name, tag).await?;
                 let g_info = GuildService::get_user_guild(db, actor_id).await?;
                 let mems = GuildService::list_members(db, g.id).await?;
-                v2_response(ecosystem_views::render_guild_v2(
-                    g_info.as_ref(),
-                    &mems,
-                    &[],
-                    Some(&format!("🎉 Guild **[{}] {}** berhasil didirikan!", g.tag, g.name)),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("🎉 Guild **[{}] {}** created!", g.tag, g.name),
+                    Lang::Id => format!("🎉 Guild **[{}] {}** berhasil didirikan!", g.tag, g.name),
+                };
+                v2_response(ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &[], Some(&msg), lang))
             }
             "join" => {
                 let q = sub_str(opts, "query").unwrap_or("");
@@ -530,12 +555,11 @@ pub async fn handle_ecosystem_command(
                 let g_info = GuildService::get_user_guild(db, actor_id).await?;
                 let mems = GuildService::list_members(db, g.id).await?;
                 let wars = GuildService::list_wars(db, Some(g.id)).await?;
-                v2_response(ecosystem_views::render_guild_v2(
-                    g_info.as_ref(),
-                    &mems,
-                    &wars,
-                    Some(&format!("✅ Selamat datang di Guild **{}**!", g.name)),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("✅ Welcome to Guild **{}**!", g.name),
+                    Lang::Id => format!("✅ Selamat datang di Guild **{}**!", g.name),
+                };
+                v2_response(ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &wars, Some(&msg), lang))
             }
             "invite" => {
                 let target = sub_user_id(opts, "user").unwrap_or_default();
@@ -545,10 +569,16 @@ pub async fn handle_ecosystem_command(
                 }
                 v2_response(vec![v2_container(
                     COLOR_PURPLE,
-                    vec![v2_text(format!(
-                        "📨 <@{target}> diundang bergabung ke Guild **[{}] {}**!\nGunakan `/guild join query:{}` untuk bergabung.",
-                        g.tag, g.name, g.tag
-                    ))],
+                    vec![v2_text(match lang {
+                        Lang::En => format!(
+                            "📨 <@{target}> has been invited to Guild **[{}] {}**!\nUse `/guild join query:{}` to join.",
+                            g.tag, g.name, g.tag
+                        ),
+                        Lang::Id => format!(
+                            "📨 <@{target}> diundang bergabung ke Guild **[{}] {}**!\nGunakan `/guild join query:{}` untuk bergabung.",
+                            g.tag, g.name, g.tag
+                        ),
+                    })],
                 )])
             }
             "profile" | "members" => {
@@ -561,19 +591,18 @@ pub async fn handle_ecosystem_command(
                 } else {
                     (vec![], vec![])
                 };
-                v2_response(ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &wars, None))
+                v2_response(ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &wars, None, lang))
             }
             "upgrade" => {
                 let (g, cost) = GuildService::upgrade_guild(db, actor_id).await?;
                 let g_info = GuildService::get_user_guild(db, actor_id).await?;
                 let mems = GuildService::list_members(db, g.id).await?;
                 let wars = GuildService::list_wars(db, Some(g.id)).await?;
-                v2_response(ecosystem_views::render_guild_v2(
-                    g_info.as_ref(),
-                    &mems,
-                    &wars,
-                    Some(&format!("⬆️ Guild naik ke **Level {}** (Biaya {}🪙 Treasury)!", g.level, format_coins(cost))),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("⬆️ Guild upgraded to **Level {}** (Cost {}🪙 Treasury)!", g.level, format_coins(cost)),
+                    Lang::Id => format!("⬆️ Guild naik ke **Level {}** (Biaya {}🪙 Treasury)!", g.level, format_coins(cost)),
+                };
+                v2_response(ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &wars, Some(&msg), lang))
             }
             "war" => {
                 let target = sub_str(opts, "target").unwrap_or("");
@@ -587,21 +616,20 @@ pub async fn handle_ecosystem_command(
                     vec![]
                 };
                 let wars = GuildService::list_wars(db, g_info.as_ref().map(|(g, _)| g.id)).await?;
-                v2_response(ecosystem_views::render_guild_v2(
-                    g_info.as_ref(),
-                    &mems,
-                    &wars,
-                    Some(&format!("⚔️ Tantangan **Guild War #{}** terkirim! Menunggu persetujuan Co-Leader/Master lawan.", war.id)),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("⚔️ **Guild War #{}** challenge sent! Waiting for opponent Co-Leader/Master approval.", war.id),
+                    Lang::Id => format!("⚔️ Tantangan **Guild War #{}** terkirim! Menunggu persetujuan Co-Leader/Master lawan.", war.id),
+                };
+                v2_response(ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &wars, Some(&msg), lang))
             }
-            _ => return Err(VexoraError::Validation("Subcommand Guild tidak valid.".into())),
+            _ => return Err(VexoraError::Validation(tr(lang, "Invalid Guild subcommand.", "Subcommand Guild tidak valid.").into())),
         },
 
         "card" => match sub {
             "collection" | "album" => {
                 let cards = CardService::list_cards(db, actor_id).await?;
                 let album = CardService::album_stats(db, actor_id).await?;
-                v2_response(ecosystem_views::render_cards_v2(&cards, &album, None, None))
+                v2_response(ecosystem_views::render_cards_v2(&cards, &album, None, None, lang))
             }
             "pack" => {
                 let pulled = CardService::open_card_pack(db, actor_id).await?;
@@ -612,7 +640,8 @@ pub async fn handle_ecosystem_command(
                     &cards,
                     &album,
                     Some(&pulled),
-                    Some("📦 Card Pack dibuka (3 Kartu)!"),
+                    Some(tr(lang, "📦 Card Pack opened (3 Cards)!", "📦 Card Pack dibuka (3 Kartu)!")),
+                    lang,
                 ))
             }
             "gacha" => {
@@ -623,24 +652,22 @@ pub async fn handle_ecosystem_command(
                 let _ = QuestService::advance(db, actor_id, "w_card_5", pulled.len() as i64).await;
                 let cards = CardService::list_cards(db, actor_id).await?;
                 let album = CardService::album_stats(db, actor_id).await?;
-                v2_response(ecosystem_views::render_cards_v2(
-                    &cards,
-                    &album,
-                    Some(&pulled),
-                    Some(&format!("✨ Gacha **{count}x** (`{banner}`) selesai (-{}🪙) • Pity saat ini: **{pity}/50**", format_coins(cost))),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("✨ Gacha **{count}x** (`{banner}`) complete (-{}🪙) • Current Pity: **{pity}/50**", format_coins(cost)),
+                    Lang::Id => format!("✨ Gacha **{count}x** (`{banner}`) selesai (-{}🪙) • Pity saat ini: **{pity}/50**", format_coins(cost)),
+                };
+                v2_response(ecosystem_views::render_cards_v2(&cards, &album, Some(&pulled), Some(&msg), lang))
             }
             "upgrade" => {
                 let cid = sub_str(opts, "card_id").unwrap_or("");
                 let upgraded = CardService::upgrade_card(db, actor_id, cid).await?;
                 let cards = CardService::list_cards(db, actor_id).await?;
                 let album = CardService::album_stats(db, actor_id).await?;
-                v2_response(ecosystem_views::render_cards_v2(
-                    &cards,
-                    &album,
-                    None,
-                    Some(&format!("⬆️ **{}** naik ke **Level {}** (ATK {} / DEF {})!", upgraded.name, upgraded.level, upgraded.attack, upgraded.defense)),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("⬆️ **{}** upgraded to **Level {}** (ATK {} / DEF {})!", upgraded.name, upgraded.level, upgraded.attack, upgraded.defense),
+                    Lang::Id => format!("⬆️ **{}** naik ke **Level {}** (ATK {} / DEF {})!", upgraded.name, upgraded.level, upgraded.attack, upgraded.defense),
+                };
+                v2_response(ecosystem_views::render_cards_v2(&cards, &album, None, Some(&msg), lang))
             }
             "trade" => {
                 let to_uid = sub_user_id(opts, "user").unwrap_or_default();
@@ -649,20 +676,19 @@ pub async fn handle_ecosystem_command(
                 let cname = CardService::trade_card(db, actor_id, &to_uid, cid).await?;
                 let cards = CardService::list_cards(db, actor_id).await?;
                 let album = CardService::album_stats(db, actor_id).await?;
-                v2_response(ecosystem_views::render_cards_v2(
-                    &cards,
-                    &album,
-                    None,
-                    Some(&format!("🤝 Berhasil mengirim 1 salinan **{cname}** ke <@{to_uid}>!")),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("🤝 Sent 1 copy of **{cname}** to <@{to_uid}>!"),
+                    Lang::Id => format!("🤝 Berhasil mengirim 1 salinan **{cname}** ke <@{to_uid}>!"),
+                };
+                v2_response(ecosystem_views::render_cards_v2(&cards, &album, None, Some(&msg), lang))
             }
-            _ => return Err(VexoraError::Validation("Subcommand Card tidak valid.".into())),
+            _ => return Err(VexoraError::Validation(tr(lang, "Invalid Card subcommand.", "Subcommand Card tidak valid.").into())),
         },
 
         "battlepass" => match sub {
             "missions" | "rewards" => {
                 let bp = BattlePassService::get_or_create(db, actor_id).await?;
-                v2_response(ecosystem_views::render_battlepass_v2(&bp, None))
+                v2_response(ecosystem_views::render_battlepass_v2(&bp, None, lang))
             }
             "claim" => {
                 let (cnt, coins, extras) = BattlePassService::claim_all_rewards(db, actor_id).await?;
@@ -672,12 +698,13 @@ pub async fn handle_ecosystem_command(
                 } else {
                     format!(" + {}", extras.join(", "))
                 };
-                v2_response(ecosystem_views::render_battlepass_v2(
-                    &bp,
-                    Some(&format!("🎁 Mengklaim **{cnt} tier** → **+{} Coins**{extra_txt}!", format_coins(coins))),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("🎁 Claimed **{cnt} tier(s)** → **+{} Coins**{extra_txt}!", format_coins(coins)),
+                    Lang::Id => format!("🎁 Mengklaim **{cnt} tier** → **+{} Coins**{extra_txt}!", format_coins(coins)),
+                };
+                v2_response(ecosystem_views::render_battlepass_v2(&bp, Some(&msg), lang))
             }
-            _ => return Err(VexoraError::Validation("Subcommand Battle Pass tidak valid.".into())),
+            _ => return Err(VexoraError::Validation(tr(lang, "Invalid Battle Pass subcommand.", "Subcommand Battle Pass tidak valid.").into())),
         },
 
         "market" => match sub {
@@ -686,7 +713,7 @@ pub async fn handle_ecosystem_command(
                 let search = sub_str(opts, "search");
                 let listings = MarketplaceService::browse(db, cat, search).await?;
                 let hist = MarketplaceService::market_history(db, None).await?;
-                v2_response(ecosystem_views::render_marketplace_v2(&listings, &hist, player, None))
+                v2_response(ecosystem_views::render_marketplace_v2(&listings, &hist, player, None, lang))
             }
             "sell" => {
                 let cat = sub_str(opts, "category").unwrap_or("item");
@@ -695,12 +722,11 @@ pub async fn handle_ecosystem_command(
                 let l = MarketplaceService::create_listing(db, actor_id, cat, item, price).await?;
                 let listings = MarketplaceService::browse(db, None, None).await?;
                 let hist = MarketplaceService::market_history(db, None).await?;
-                v2_response(ecosystem_views::render_marketplace_v2(
-                    &listings,
-                    &hist,
-                    player,
-                    Some(&format!("🏷️ Listing **#{} {}** seharga **{}🪙** berhasil dipasang!", l.id, l.title, format_coins(l.price))),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("🏷️ Listed **#{} {}** for **{}🪙**!", l.id, l.title, format_coins(l.price)),
+                    Lang::Id => format!("🏷️ Listing **#{} {}** seharga **{}🪙** berhasil dipasang!", l.id, l.title, format_coins(l.price)),
+                };
+                v2_response(ecosystem_views::render_marketplace_v2(&listings, &hist, player, Some(&msg), lang))
             }
             "buy" => {
                 let lid = sub_int(opts, "listing_id").unwrap_or(0);
@@ -708,24 +734,29 @@ pub async fn handle_ecosystem_command(
                 let updated = db.get_player(actor_id).await?;
                 let listings = MarketplaceService::browse(db, None, None).await?;
                 let hist = MarketplaceService::market_history(db, None).await?;
-                v2_response(ecosystem_views::render_marketplace_v2(
-                    &listings,
-                    &hist,
-                    &updated,
-                    Some(&format!("🛒 Pembelian sukses! `{}` dibeli seharga **{}🪙**.", mtx.item_key, format_coins(mtx.price))),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("🛒 Purchase complete! Bought `{}` for **{}🪙**.", mtx.item_key, format_coins(mtx.price)),
+                    Lang::Id => format!("🛒 Pembelian sukses! `{}` dibeli seharga **{}🪙**.", mtx.item_key, format_coins(mtx.price)),
+                };
+                v2_response(ecosystem_views::render_marketplace_v2(&listings, &hist, &updated, Some(&msg), lang))
             }
             "listings" => {
                 let listings = MarketplaceService::user_listings(db, actor_id).await?;
                 let hist = MarketplaceService::market_history(db, Some(actor_id)).await?;
-                v2_response(ecosystem_views::render_marketplace_v2(&listings, &hist, player, Some("📦 Menampilkan daftar listing milikmu:")))
+                v2_response(ecosystem_views::render_marketplace_v2(
+                    &listings,
+                    &hist,
+                    player,
+                    Some(tr(lang, "📦 Showing your active listings:", "📦 Menampilkan daftar listing milikmu:")),
+                    lang,
+                ))
             }
             "history" => {
                 let listings = MarketplaceService::browse(db, None, None).await?;
                 let hist = MarketplaceService::market_history(db, Some(actor_id)).await?;
-                v2_response(ecosystem_views::render_marketplace_v2(&listings, &hist, player, None))
+                v2_response(ecosystem_views::render_marketplace_v2(&listings, &hist, player, None, lang))
             }
-            _ => return Err(VexoraError::Validation("Subcommand Market tidak valid.".into())),
+            _ => return Err(VexoraError::Validation(tr(lang, "Invalid Market subcommand.", "Subcommand Market tidak valid.").into())),
         },
 
         "quest" => match sub {
@@ -736,18 +767,18 @@ pub async fn handle_ecosystem_command(
                     _ => "all",
                 };
                 let qs = QuestService::ensure_user_quests(db, actor_id).await?;
-                v2_response(ecosystem_views::render_quests_v2(&qs, filter, None))
+                v2_response(ecosystem_views::render_quests_v2(&qs, filter, None, lang))
             }
             "claim" => {
                 let (cnt, coins, xp, bp) = QuestService::claim_all_completed(db, actor_id).await?;
                 let qs = QuestService::ensure_user_quests(db, actor_id).await?;
-                v2_response(ecosystem_views::render_quests_v2(
-                    &qs,
-                    "all",
-                    Some(&format!("🎁 Berhasil klaim **{cnt} Quest** → **+{}🪙**, **+{xp} XP**, **+{bp} BP EXP**!", format_coins(coins))),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("🎁 Claimed **{cnt} Quest(s)** → **+{}🪙**, **+{xp} XP**, **+{bp} BP EXP**!", format_coins(coins)),
+                    Lang::Id => format!("🎁 Berhasil klaim **{cnt} Quest** → **+{}🪙**, **+{xp} XP**, **+{bp} BP EXP**!", format_coins(coins)),
+                };
+                v2_response(ecosystem_views::render_quests_v2(&qs, "all", Some(&msg), lang))
             }
-            _ => return Err(VexoraError::Validation("Subcommand Quest tidak valid.".into())),
+            _ => return Err(VexoraError::Validation(tr(lang, "Invalid Quest subcommand.", "Subcommand Quest tidak valid.").into())),
         },
 
         "event" => match sub {
@@ -761,39 +792,38 @@ pub async fn handle_ecosystem_command(
                 } else {
                     (None, vec![])
                 };
-                v2_response(ecosystem_views::render_event_v2(ev.as_ref(), part.as_ref(), &lb, None))
+                v2_response(ecosystem_views::render_event_v2(ev.as_ref(), part.as_ref(), &lb, None, lang))
             }
             "missions" => {
                 let (ev, dmg, tokens, coins) = EventService::attack_event_boss(db, actor_id).await?;
                 let part = EventService::get_or_join_participant(db, ev.id, actor_id).await?;
                 let lb = EventService::leaderboard(db, ev.id).await?;
-                v2_response(ecosystem_views::render_event_v2(
-                    Some(&ev),
-                    Some(&part),
-                    &lb,
-                    Some(&format!("⚔️ Serangan ke **{}** menghasilkan **{} DMG**! (+{tokens} {}, +{coins}🪙)", ev.boss_name, dmg, ev.currency_name)),
-                ))
+                let msg = match lang {
+                    Lang::En => format!("⚔️ Attacked **{}** for **{} DMG**! (+{tokens} {}, +{coins}🪙)", ev.boss_name, dmg, ev.currency_name),
+                    Lang::Id => format!("⚔️ Serangan ke **{}** menghasilkan **{} DMG**! (+{tokens} {}, +{coins}🪙)", ev.boss_name, dmg, ev.currency_name),
+                };
+                v2_response(ecosystem_views::render_event_v2(Some(&ev), Some(&part), &lb, Some(&msg), lang))
             }
-            _ => return Err(VexoraError::Validation("Subcommand Event tidak valid.".into())),
+            _ => return Err(VexoraError::Validation(tr(lang, "Invalid Event subcommand.", "Subcommand Event tidak valid.").into())),
         },
 
         "achievement" => match sub {
             "list" => {
                 let _ = LevelingService::evaluate_achievements(db, actor_id).await?;
                 let st = LevelingService::get_achievement_statuses(db, actor_id).await?;
-                v2_response(views::render_achievements_v2(&st, 0, None))
+                v2_response(views::render_achievements_v2(&st, 0, None, lang))
             }
             "claim" => {
                 let (cnt, coins, xp, lvl) = LevelingService::claim_all_achievements(db, actor_id).await?;
                 let st = LevelingService::get_achievement_statuses(db, actor_id).await?;
                 let banner = if cnt > 0 {
-                    crate::commands::format_claim_banner(cnt, coins, xp, lvl)
+                    crate::commands::format_claim_banner(cnt, coins, xp, lvl, lang)
                 } else {
-                    "Belum ada hadiah achievement yang siap diklaim.".into()
+                    tr(lang, "No achievement rewards ready to claim yet.", "Belum ada hadiah achievement yang siap diklaim.").into()
                 };
-                v2_response(views::render_achievements_v2(&st, 0, Some(&banner)))
+                v2_response(views::render_achievements_v2(&st, 0, Some(&banner), lang))
             }
-            _ => return Err(VexoraError::Validation("Subcommand Achievement tidak valid.".into())),
+            _ => return Err(VexoraError::Validation(tr(lang, "Invalid Achievement subcommand.", "Subcommand Achievement tidak valid.").into())),
         },
 
         "prestige" => match sub {
@@ -805,9 +835,9 @@ pub async fn handle_ecosystem_command(
                 .fetch_all(&db.pool)
                 .await?;
                 let lb = PrestigeService::leaderboard(db).await?;
-                v2_response(ecosystem_views::render_prestige_v2(player, &hist, &lb, None))
+                v2_response(ecosystem_views::render_prestige_v2(player, &hist, &lb, None, lang))
             }
-            _ => return Err(VexoraError::Validation("Subcommand Prestige tidak valid.".into())),
+            _ => return Err(VexoraError::Validation(tr(lang, "Invalid Prestige subcommand.", "Subcommand Prestige tidak valid.").into())),
         },
 
         _ => return Ok(None),

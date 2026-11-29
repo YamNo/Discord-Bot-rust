@@ -243,3 +243,40 @@ pub const ACHIEVEMENTS: &[AchievementDef] = &[
         category: "Prestige",
     },
 ];
+
+pub fn achievement_description_lang(id: &str, lang: crate::utils::Lang) -> &'static str {
+    if matches!(lang, crate::utils::Lang::En) {
+        return match id {
+            "first_blood" => "Win any 1 game.",
+            "veteran_10" => "Reach 10 total wins.",
+            "champion_50" => "Reach 50 total wins.",
+            "streak_5" => "Achieve a 5-game win streak.",
+            "wordle_master" => "Win 3 Wordle games.",
+            "brainiac" => "Win 5 Trivia, Quiz Battle, or Math Battle games.",
+            "angler_pro" => "Complete 10 Fishing sessions.",
+            "deep_miner" => "Complete 10 Mining sessions.",
+            "social_deduction" => "Win a game of Werewolf or Mafia.",
+            "level_5" => "Reach Player Level 5.",
+            "level_10" => "Reach Player Level 10.",
+            "rich_5k" => "Hold 5,000 Coins total net worth.",
+            "rich_25k" => "Hold 25,000 Coins total net worth.",
+            "daily_streak_3" => "Claim /daily 3 days in a row.",
+            "gamer_25" => "Play 25 total games.",
+            "high_roller" => "Wager a total of 5,000 Coins in the arena.",
+            "dungeon_explorer" => "Complete 5 RPG Dungeon / Adventure runs.",
+            "pet_collector" => "Collect 3 virtual pets in your Pet Inventory.",
+            "legendary_hunter" => "Defeat 3 Bosses in RPG Adventure.",
+            "tournament_champ" => "Win 1 competitive Tournament.",
+            "guild_legend" => "Join a Guild and contribute to Guild / Guild War.",
+            "card_collector" => "Collect 5 unique character cards in your Card Album.",
+            "veteran_player" => "Reach 100 total matches played.",
+            "prestige_1" => "Perform Prestige at least once.",
+            _ => "",
+        };
+    }
+    ACHIEVEMENTS
+        .iter()
+        .find(|a| a.id == id)
+        .map(|a| a.description)
+        .unwrap_or("")
+}

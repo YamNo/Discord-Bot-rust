@@ -16,6 +16,7 @@ use crate::utils::theme::{
     v2_response_with_attachments, v2_text,
 };
 use crate::utils::validation::{normalize_room_code, validate_wager};
+use crate::utils::{Lang, tr};
 use twilight_model::{
     application::{
         command::{Command, CommandType},
@@ -131,46 +132,46 @@ pub fn build_commands() -> Vec<Command> {
     let mut cmds = vec![
         CommandBuilder::new(
             "help",
-            "Buka panduan interaktif & daftar perintah Vexora",
+            "Open Vexora interactive guide & command list",
             CommandType::ChatInput,
         )
         .build(),
         CommandBuilder::new(
             "menu",
-            "Buka Vexora Main Gaming Hub (Interactive UI)",
+            "Open Vexora Main Gaming Hub (Interactive UI)",
             CommandType::ChatInput,
         )
         .build(),
         CommandBuilder::new(
             "games",
-            "Buka Game Launcher atau langsung mainkan salah satu dari 21 mini games",
+            "Open Game Launcher or play one of 21 mini games",
             CommandType::ChatInput,
         )
         .option(
-            StringBuilder::new("game", "Pilih mini game yang ingin dimainkan")
+            StringBuilder::new("game", "Choose a mini game to play")
                 .choices(game_choices.clone()),
         )
-        .option(UserBuilder::new("opponent", "Tantang pemain lain (mode multiplayer 1v1)"))
+        .option(UserBuilder::new("opponent", "Challenge another player (1v1 multiplayer)"))
         .option(
-            IntegerBuilder::new("wager", "Jumlah taruhan Vexora Coins (opsional)")
+            IntegerBuilder::new("wager", "Vexora Coins wager amount (optional)")
                 .min_value(0)
                 .max_value(100_000),
         )
         .build(),
         CommandBuilder::new(
             "profile",
-            "Lihat Player Profile Card, Level, XP Progress Bar & Badges",
+            "View Player Profile Card, Level, XP Progress Bar & Badges",
             CommandType::ChatInput,
         )
-        .option(UserBuilder::new("user", "Pemain yang ingin dilihat profilnya"))
+        .option(UserBuilder::new("user", "Player whose profile to view"))
         .build(),
         CommandBuilder::new(
             "leaderboard",
-            "Lihat papan peringkat Vexora (Richest, Level, Wins, XP, Games)",
+            "View Vexora rankings (Richest, Level, Wins, XP, Games)",
             CommandType::ChatInput,
         )
         .option(
-            StringBuilder::new("category", "Kategori peringkat awal").choices([
+            StringBuilder::new("category", "Initial leaderboard category").choices([
                 ("Richest Player", "richest"),
                 ("Highest Level", "level"),
                 ("Most Wins", "wins"),
@@ -181,51 +182,63 @@ pub fn build_commands() -> Vec<Command> {
         .build(),
         CommandBuilder::new(
             "daily",
-            "Klaim bonus Vexora Coins harian & tingkatkan Daily Streak",
+            "Claim daily Vexora Coins bonus & build your Daily Streak",
             CommandType::ChatInput,
         )
         .build(),
         CommandBuilder::new(
             "balance",
-            "Kelola Wallet, Bank, Deposit, Withdraw & Transfer Coin",
+            "Manage Wallet, Bank, Deposit, Withdraw & Coin Transfers",
             CommandType::ChatInput,
         )
         .build(),
         CommandBuilder::new(
             "shop",
-            "Buka Vexora Armory & Shop untuk membeli Gear, Booster & Crate",
+            "Open Vexora Armory & Shop for Gear, Boosters & Crates",
             CommandType::ChatInput,
         )
         .build(),
         CommandBuilder::new(
             "inventory",
-            "Lihat, pasang, atau gunakan item di Inventory milikmu",
+            "View, equip, or use items in your Inventory",
             CommandType::ChatInput,
         )
         .build(),
         CommandBuilder::new(
             "stats",
-            "Lihat statistik kemenangan & rekor detail per mini game",
+            "View detailed win records & stats per mini game",
             CommandType::ChatInput,
         )
-        .option(UserBuilder::new("user", "Pemain yang ingin dilihat statistiknya"))
+        .option(UserBuilder::new("user", "Player whose stats to view"))
         .build(),
         CommandBuilder::new(
             "achievements",
-            "Lihat daftar Achievement Badges, progres & klaim hadiah",
+            "View Achievement Badges, progress & claim rewards",
             CommandType::ChatInput,
         )
         .build(),
         CommandBuilder::new(
             "join",
-            "Gabung room game multiplayer bareng teman menggunakan kode room",
+            "Join a friend's multiplayer game room using a room code",
             CommandType::ChatInput,
         )
-        .option(StringBuilder::new("code", "Kode room multiplayer (contoh: NX4K9A)").required(true))
+        .option(StringBuilder::new("code", "Multiplayer room code (e.g. NX4K9A)").required(true))
+        .build(),
+        CommandBuilder::new(
+            "lang",
+            "Change bot language / Ubah bahasa bot (English / Bahasa Indonesia)",
+            CommandType::ChatInput,
+        )
+        .option(
+            StringBuilder::new("language", "Select bot language / Pilih bahasa bot").choices([
+                ("🇺🇸 English (Default)", "en"),
+                ("🇮🇩 Bahasa Indonesia", "id"),
+            ]),
+        )
         .build(),
         CommandBuilder::new(
             "support",
-            "Donasi via QRIS & link Discord Support Server Vexora",
+            "Donate via QRIS & get the Vexora Discord Support Server link",
             CommandType::ChatInput,
         )
         .build(),
@@ -303,18 +316,29 @@ pub async fn handle_slash_command(
     let player = db
         .ensure_player_cached(cache, &actor_id, &actor.name, &actor_display, Some(&actor_avatar))
         .await?;
+    let lang = db.get_user_language_cached(cache, &actor_id).await;
 
     if let Some(eco_resp) =
-        ecosystem_cmds::handle_ecosystem_command(db, rpg_mgr, interaction, data, &actor_id, &player)
+        ecosystem_cmds::handle_ecosystem_command(db, rpg_mgr, interaction, data, &actor_id, &player, lang)
             .await?
     {
         return Ok(eco_resp);
     }
 
     match data.name.as_str() {
-        "help" => Ok(views::render_help("overview")),
+        "help" => Ok(views::render_help("overview", lang)),
 
-        "menu" => Ok(v2_response(views::render_main_menu_v2(&player))),
+        "menu" => Ok(v2_response(views::render_main_menu_v2(&player, lang))),
+
+        "lang" => {
+            if let Some(raw) = opt_str(data, "language") {
+                let new_lang = Lang::from_str(raw);
+                db.set_user_language(cache, &actor_id, new_lang).await?;
+                Ok(v2_response(views::render_lang_v2(new_lang, true)))
+            } else {
+                Ok(v2_response(views::render_lang_v2(lang, false)))
+            }
+        }
 
         "games" => {
             let game_opt = opt_str(data, "game").and_then(GameId::from_str);
@@ -326,7 +350,12 @@ pub async fn handle_slash_command(
                 (Some(game), Some(opp)) => {
                     if opp.bot {
                         return Err(VexoraError::Validation(
-                            "Tidak bisa menantang akun Bot! Kosongkan opsi opponent untuk bermain melawan AI Vexora.".into(),
+                            tr(
+                                lang,
+                                "You cannot challenge a Bot account! Leave opponent empty to play against Vexora AI.",
+                                "Tidak bisa menantang akun Bot! Kosongkan opsi opponent untuk bermain melawan AI Vexora.",
+                            )
+                            .into(),
                         ));
                     }
                     let opp_id = opp.id.to_string();
@@ -345,7 +374,7 @@ pub async fn handle_slash_command(
                         wager,
                         channel_id,
                     )?;
-                    Ok(v2_response(views::render_challenge_v2(&invite, None, false)))
+                    Ok(v2_response(views::render_challenge_v2(&invite, None, false, lang)))
                 }
                 (Some(game), None) => {
                     let sid = launch_solo_game(
@@ -360,10 +389,11 @@ pub async fn handle_slash_command(
                     )
                     .await?;
                     let arc = games.get_session(&sid)?;
-                    let guard = arc.lock().await;
+                    let mut guard = arc.lock().await;
+                    guard.lang = lang;
                     Ok(v2_response(render_session(&guard)))
                 }
-                (None, _) => Ok(v2_response(views::render_games_launcher_v2(None))),
+                (None, _) => Ok(v2_response(views::render_games_launcher_v2(None, lang))),
             }
         }
 
@@ -393,6 +423,7 @@ pub async fn handle_slash_command(
                 rank,
                 &badges,
                 tid == actor_id,
+                lang,
             )))
         }
 
@@ -410,11 +441,12 @@ pub async fn handle_slash_command(
                 0,
                 total_pages,
                 rank,
+                lang,
             )))
         }
 
         "daily" => {
-            let receipt = EconomyService::claim_daily(db, &actor_id).await?;
+            let receipt = EconomyService::claim_daily_lang(db, &actor_id, lang).await?;
             let updated = db.get_player(&actor_id).await?;
             let weekly_cd = db.remaining_cooldown(&actor_id, "weekly").await?;
             let work_cd = db.remaining_cooldown(&actor_id, "work").await?;
@@ -425,6 +457,7 @@ pub async fn handle_slash_command(
                 weekly_cd,
                 work_cd,
                 Some(&banner),
+                lang,
             )))
         }
 
@@ -433,15 +466,15 @@ pub async fn handle_slash_command(
             let weekly_cd = db.remaining_cooldown(&actor_id, "weekly").await?;
             let work_cd = db.remaining_cooldown(&actor_id, "work").await?;
             Ok(v2_response(views::render_balance_v2(
-                &player, daily_cd, weekly_cd, work_cd, None,
+                &player, daily_cd, weekly_cd, work_cd, None, lang,
             )))
         }
 
-        "shop" => Ok(v2_response(views::render_shop_v2(&player, None, None))),
+        "shop" => Ok(v2_response(views::render_shop_v2(&player, None, None, lang))),
 
         "inventory" => {
             let items = db.get_inventory(&actor_id).await?;
-            Ok(v2_response(views::render_inventory_v2(&player, &items, None)))
+            Ok(v2_response(views::render_inventory_v2(&player, &items, None, lang)))
         }
 
         "stats" => {
@@ -453,46 +486,59 @@ pub async fn handle_slash_command(
                 .ensure_player(&tid, &target.name, &t_disp, Some(&t_av))
                 .await?;
             let stats = db.get_game_stats(&tid).await?;
-            Ok(v2_response(views::render_stats_v2(&tp, &stats, None)))
+            Ok(v2_response(views::render_stats_v2(&tp, &stats, None, lang)))
         }
 
         "achievements" => {
             let _ = LevelingService::evaluate_achievements(db, &actor_id).await?;
             let statuses = LevelingService::get_achievement_statuses(db, &actor_id).await?;
-            Ok(v2_response(views::render_achievements_v2(&statuses, 0, None)))
+            Ok(v2_response(views::render_achievements_v2(&statuses, 0, None, lang)))
         }
 
         "join" => {
             let raw = opt_str(data, "code").unwrap_or_default();
             let code = normalize_room_code(raw)?;
             let room = mp.join_lobby(&code, actor_id, actor_display, true)?;
-            Ok(v2_response(views::render_lobby_v2(&room)))
+            Ok(v2_response(views::render_lobby_v2(&room, lang)))
         }
 
         "support" => {
             let (discord_url, web_url) = views::support_urls();
             Ok(v2_response_with_attachments(
-                views::render_support_v2(&discord_url, &web_url),
+                views::render_support_v2(&discord_url, &web_url, lang),
                 vec![views::support_qris_attachment()],
             ))
         }
 
         other => Ok(v2_ephemeral(vec![v2_container(
             COLOR_BLUE,
-            vec![v2_text(format!("Perintah `/{other}` tidak dikenal."))],
+            vec![v2_text(match lang {
+                Lang::En => format!("Unknown command `/{other}`."),
+                Lang::Id => format!("Perintah `/{other}` tidak dikenal."),
+            })],
         )])),
     }
 }
 
 /// Helper to build achievement claim notification string.
-pub fn format_claim_banner(count: usize, coins: i64, xp: i64, lvl: Option<i64>) -> String {
-    let mut s = format!(
-        "🎉 Berhasil mengklaim **{count} Achievement** → **+{}🪙** & **+{} XP**!",
-        format_coins(coins),
-        format_coins(xp)
-    );
+pub fn format_claim_banner(count: usize, coins: i64, xp: i64, lvl: Option<i64>, lang: Lang) -> String {
+    let mut s = match lang {
+        Lang::En => format!(
+            "🎉 Claimed **{count} Achievement(s)** → **+{}🪙** & **+{} XP**!",
+            format_coins(coins),
+            format_coins(xp)
+        ),
+        Lang::Id => format!(
+            "🎉 Berhasil mengklaim **{count} Achievement** → **+{}🪙** & **+{} XP**!",
+            format_coins(coins),
+            format_coins(xp)
+        ),
+    };
     if let Some(l) = lvl {
-        s.push_str(&format!("\n🎊 **LEVEL UP ke Level {l}!**"));
+        s.push_str(&match lang {
+            Lang::En => format!("\n🎊 **LEVEL UP to Level {l}!**"),
+            Lang::Id => format!("\n🎊 **LEVEL UP ke Level {l}!**"),
+        });
     }
     s
 }

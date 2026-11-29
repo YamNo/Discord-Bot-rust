@@ -1,7 +1,7 @@
-﻿use crate::database::Database;
+use crate::database::Database;
 use crate::models::{GameId, GameOutcome, VexoraError, VexoraResult};
 use crate::utils::theme::{
-    COLOR_BLUE, COLOR_DANGER, COLOR_PURPLE, COLOR_SUCCESS, format_reward_block, v2_action_row,
+    COLOR_BLUE, COLOR_DANGER, COLOR_PURPLE, COLOR_SUCCESS, format_reward_block_lang, v2_action_row,
     v2_btn, v2_container, v2_divider, v2_raw_btn, v2_section_btn, v2_select_option,
     v2_select_text, v2_text,
 };
@@ -101,6 +101,7 @@ pub fn create_wordle(id: String, p1: PlayerInfo) -> GameSession {
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::Wordle(WordleState::new()),
     }
 }
@@ -219,7 +220,7 @@ pub fn render_wordle(session: &GameSession) -> Vec<Component> {
     if session.finished {
         if let Some(sum) = session.last_rewards.get(&session.owner_id) {
             children.push(v2_divider());
-            children.push(v2_text(format_reward_block(sum)));
+            children.push(v2_text(format_reward_block_lang(sum, session.lang)));
         }
         children.push(v2_action_row(rematch_and_menu_buttons(session)));
     } else {
@@ -326,6 +327,7 @@ pub fn create_hangman(id: String, p1: PlayerInfo) -> GameSession {
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::Hangman(HangmanState::new()),
     }
 }
@@ -445,7 +447,7 @@ pub fn render_hangman(session: &GameSession) -> Vec<Component> {
 
     if session.finished {
         if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-            children.push(v2_text(format_reward_block(sum)));
+            children.push(v2_text(format_reward_block_lang(sum, session.lang)));
         }
         children.push(v2_action_row(rematch_and_menu_buttons(session)));
     } else {
@@ -654,6 +656,7 @@ pub fn create_trivia(id: String, p1: PlayerInfo) -> GameSession {
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::Trivia(TriviaState::new("All".into(), "All".into())),
     }
 }
@@ -758,7 +761,7 @@ pub fn render_trivia(session: &GameSession) -> Vec<Component> {
 
     if session.finished {
         if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-            children.push(v2_text(format_reward_block(sum)));
+            children.push(v2_text(format_reward_block_lang(sum, session.lang)));
         }
         children.push(v2_action_row(rematch_and_menu_buttons(session)));
     } else {
@@ -861,6 +864,7 @@ pub fn create_quiz_battle(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::QuizBattle(state),
     }
 }
@@ -1016,7 +1020,7 @@ pub fn render_quiz_battle(session: &GameSession) -> Vec<Component> {
     if session.finished {
         if st.vs_ai {
             if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-                children.push(v2_text(format_reward_block(sum)));
+                children.push(v2_text(format_reward_block_lang(sum, session.lang)));
             }
         } else {
             children.push(multi_summary_text(session));
@@ -1154,6 +1158,7 @@ pub fn create_math_battle(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::MathBattle(state),
     }
 }
@@ -1295,7 +1300,7 @@ pub fn render_math_battle(session: &GameSession) -> Vec<Component> {
     if session.finished {
         if st.vs_ai {
             if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-                children.push(v2_text(format_reward_block(sum)));
+                children.push(v2_text(format_reward_block_lang(sum, session.lang)));
             }
         } else {
             children.push(multi_summary_text(session));

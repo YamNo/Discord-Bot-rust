@@ -7,7 +7,7 @@ export default function FeaturesPage() {
   const { lang, t } = useI18n();
 
   const commands = lang === "id" ? [
-    { cmd: "/help, /menu, /games, /join", desc: "Pusat bantuan, launcher utama, gabung room kode & 21 mini games multiplayer/solo." },
+    { cmd: "/help, /menu, /games, /join, /lang", desc: "Pusat bantuan, launcher utama, gabung room kode, ganti bahasa (EN/ID) & 21 mini games multiplayer/solo." },
     { cmd: "/profile, /balance, /daily, /shop, /inventory, /stats", desc: "Profil gaming lengkap, ekonomi bank/wallet, shop booster & statistik detail." },
     { cmd: "/rpg create|profile|adventure|dungeon|battle|inventory|equipment|skill", desc: "6 Hero Class, eksplorasi World/Forest/Cave/Dungeon/Castle, Boss & Gear Common..Mythic." },
     { cmd: "/pet catch|collection|profile|train|feed|evolve|battle", desc: "Koleksi pet virtual, evolution stages, trading & turn-based battle PvE/PvP." },
@@ -18,7 +18,7 @@ export default function FeaturesPage() {
     { cmd: "/quest, /battlepass, /event, /achievement, /prestige", desc: "Daily/Weekly Quests, Battle Pass 20 Tiers, Event Boss musiman & Prestige." },
     { cmd: "/support", desc: "Donasi QRIS (FAHPS) & link resmi Discord Support Server Vexora." },
   ] : [
-    { cmd: "/help, /menu, /games, /join", desc: "Help center, main interactive hub, join room by code & 21 solo/multiplayer mini games." },
+    { cmd: "/help, /menu, /games, /join, /lang", desc: "Help center, main interactive hub, join room by code, language switcher (EN/ID) & 21 solo/multiplayer mini games." },
     { cmd: "/profile, /balance, /daily, /shop, /inventory, /stats", desc: "Full gaming profile card, wallet & bank economy, boosters & match statistics." },
     { cmd: "/rpg create|profile|adventure|dungeon|battle|inventory|equipment|skill", desc: "6 Hero Classes, World/Forest/Cave/Dungeon/Castle zones, Bosses & Common..Mythic gear." },
     { cmd: "/pet catch|collection|profile|train|feed|evolve|battle", desc: "Catch virtual pets, feed, train, evolve stages, trade & PvE/PvP battles." },

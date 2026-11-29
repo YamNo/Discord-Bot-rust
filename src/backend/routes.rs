@@ -1039,6 +1039,8 @@ pub struct UpdateUserSettingsReq {
     pub theme_accent: String,
     pub notifications_enabled: bool,
     pub trade_enabled: bool,
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 pub async fn me_update_settings(
@@ -1054,8 +1056,14 @@ pub async fn me_update_settings(
             &req.theme_accent,
             req.notifications_enabled,
             req.trade_enabled,
+            req.language.as_deref(),
         )
         .await?;
+    if let Some(ref l) = req.language {
+        state
+            .cache
+            .set_cached_lang(&user.user_id, crate::utils::Lang::from_str(l));
+    }
     Ok(Json(serde_json::json!({ "ok": true, "settings": updated })))
 }
 

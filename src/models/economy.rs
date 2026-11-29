@@ -1,4 +1,4 @@
-﻿use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ItemKind {
@@ -128,6 +128,27 @@ pub const SHOP_ITEMS: &[ShopItem] = &[
         power_bonus: 2,
     },
 ];
+
+impl ShopItem {
+    pub fn description_lang(self, lang: crate::utils::Lang) -> &'static str {
+        match lang {
+            crate::utils::Lang::Id => self.description,
+            crate::utils::Lang::En => match self.id {
+                "rod_carbon" => "Increases rare catch odds & +35% Fishing profit.",
+                "rod_vexora" => "Mythic rod: higher Leviathan odds & +85% Fishing profit.",
+                "pick_titanium" => "Reduces cave-in risk & +40% Mining ore yield.",
+                "pick_plasma" => "High-speed laser drill: +95% Mining yield & Crystal bonus.",
+                "boost_xp_1h" => "Doubles (2x) all XP gained for 1 hour.",
+                "boost_luck_1h" => "Boosts luck by +20% in Fishing, Mining, and Crates for 1 hour.",
+                "vault_expand" => "Instantly expands your Bank storage capacity by +10,000 Coins.",
+                "crate_vexora" => "Open in /inventory for random rewards up to 2,500 Coins & Boosters!",
+                "badge_cyber" => "Exclusive neon purple badge displayed on your /profile.",
+                "badge_apex" => "Prestigious crown for masters of the Vexora arena.",
+                _ => self.description,
+            },
+        }
+    }
+}
 
 pub fn find_shop_item(id: &str) -> Option<&'static ShopItem> {
     SHOP_ITEMS.iter().find(|item| item.id == id)

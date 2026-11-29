@@ -338,6 +338,10 @@ pub fn embed_response(
 
 /// Renders a unified, polished Components V2 Game Result Screen block appended or wrapped in game views.
 pub fn format_reward_block(summary: &GameRewardSummary) -> String {
+    format_reward_block_lang(summary, crate::utils::Lang::En)
+}
+
+pub fn format_reward_block_lang(summary: &GameRewardSummary, lang: crate::utils::Lang) -> String {
     let mut lines = Vec::new();
     let coin_str = if summary.coins_delta >= 0 {
         format!("+{} Coins 🪙", format_coins(summary.coins_delta))
@@ -349,14 +353,21 @@ pub fn format_reward_block(summary: &GameRewardSummary) -> String {
         xp = format_coins(summary.xp_gained)
     ));
     if let Some(lvl) = summary.leveled_up_to {
-        lines.push(format!(
-            "🎊 **LEVEL UP!** Kamu naik ke **Level {lvl}**! (+{} Bonus Coins)",
-            format_coins(summary.level_up_bonus)
-        ));
+        lines.push(match lang {
+            crate::utils::Lang::En => format!(
+                "🎊 **LEVEL UP!** You reached **Level {lvl}**! (+{} Bonus Coins)",
+                format_coins(summary.level_up_bonus)
+            ),
+            crate::utils::Lang::Id => format!(
+                "🎊 **LEVEL UP!** Kamu naik ke **Level {lvl}**! (+{} Bonus Coins)",
+                format_coins(summary.level_up_bonus)
+            ),
+        });
     }
     if !summary.newly_unlocked_achievements.is_empty() {
+        let label = crate::utils::tr(lang, "Achievements Unlocked", "Achievement Terbuka");
         lines.push(format!(
-            "🏆 **Achievement Terbuka:** {}",
+            "🏆 **{label}:** {}",
             summary.newly_unlocked_achievements.join(", ")
         ));
     }

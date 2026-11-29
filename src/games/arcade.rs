@@ -3,7 +3,7 @@ use crate::models::{GameId, GameOutcome, VexoraError, VexoraResult, find_shop_it
 use crate::utils::formatting::{format_coins, now_unix};
 use crate::utils::theme::{
     COLOR_BLUE, COLOR_CYAN, COLOR_DANGER, COLOR_GOLD, COLOR_PURPLE, COLOR_SUCCESS,
-    format_reward_block, v2_action_row, v2_btn, v2_container, v2_divider, v2_raw_btn,
+    format_reward_block_lang, v2_action_row, v2_btn, v2_container, v2_divider, v2_raw_btn,
     v2_section_btn, v2_text,
 };
 use rand::RngExt;
@@ -129,6 +129,7 @@ pub fn create_bingo(id: String, players: Vec<PlayerInfo>, wager: i64) -> GameSes
         finished: false,
         created_at: now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::Bingo(state),
     }
 }
@@ -269,7 +270,7 @@ pub fn render_bingo(session: &GameSession) -> Vec<Component> {
     if session.finished {
         if session.players.len() == 1 {
             if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-                children.push(v2_text(format_reward_block(sum)));
+                children.push(v2_text(format_reward_block_lang(sum, session.lang)));
             }
         } else {
             children.push(multi_summary_text(session));
@@ -342,6 +343,7 @@ pub fn create_number_guess(id: String, p1: PlayerInfo, max_range: i64) -> GameSe
         finished: false,
         created_at: now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::NumberGuess(NumberGuessState::new(max_range)),
     }
 }
@@ -442,7 +444,7 @@ pub fn render_number_guess(session: &GameSession) -> Vec<Component> {
     if session.finished {
         if let Some(sum) = session.last_rewards.get(&session.owner_id) {
             children.push(v2_divider());
-            children.push(v2_text(format_reward_block(sum)));
+            children.push(v2_text(format_reward_block_lang(sum, session.lang)));
         }
         children.push(v2_action_row(rematch_and_menu_buttons(session)));
     } else {
@@ -509,6 +511,7 @@ pub fn create_reaction(id: String, p1: PlayerInfo) -> GameSession {
         finished: false,
         created_at: now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::ReactionTest(ReactionState {
             phase: ReactionPhase::Ready,
         }),
@@ -632,7 +635,7 @@ pub fn render_reaction(session: &GameSession) -> Vec<Component> {
     if session.finished {
         if let Some(sum) = session.last_rewards.get(&session.owner_id) {
             children.push(v2_divider());
-            children.push(v2_text(format_reward_block(sum)));
+            children.push(v2_text(format_reward_block_lang(sum, session.lang)));
         }
         children.push(v2_action_row(rematch_and_menu_buttons(session)));
     }
@@ -680,6 +683,7 @@ pub async fn create_fishing(db: &Database, id: String, p1: PlayerInfo) -> Vexora
         finished: false,
         created_at: now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::Fishing(FishingState {
             spot: None,
             catch_name: None,
@@ -770,7 +774,7 @@ pub fn render_fishing(session: &GameSession) -> Vec<Component> {
             format_coins(st.value)
         )));
         if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-            children.push(v2_text(format_reward_block(sum)));
+            children.push(v2_text(format_reward_block_lang(sum, session.lang)));
         }
         children.push(v2_action_row(rematch_and_menu_buttons(session)));
     } else {
@@ -827,6 +831,7 @@ pub async fn create_mining(db: &Database, id: String, p1: PlayerInfo) -> VexoraR
         finished: false,
         created_at: now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: GameState::Mining(MiningState {
             vein: None,
             ore_name: None,
@@ -934,7 +939,7 @@ pub fn render_mining(session: &GameSession) -> Vec<Component> {
             )));
         }
         if let Some(sum) = session.last_rewards.get(&session.owner_id) {
-            children.push(v2_text(format_reward_block(sum)));
+            children.push(v2_text(format_reward_block_lang(sum, session.lang)));
         }
         children.push(v2_action_row(rematch_and_menu_buttons(session)));
     } else {

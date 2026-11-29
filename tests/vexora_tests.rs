@@ -27,7 +27,7 @@ use vexora_bot::progression::{BattlePassService, EventService, PrestigeService, 
 use vexora_bot::rpg::{RpgBattleManager, RpgService};
 use vexora_bot::systems::{AntiSpamGuard, MultiplayerManager};
 use vexora_bot::tournaments::TournamentService;
-use vexora_bot::utils::now_unix;
+use vexora_bot::utils::{Lang, format_duration_lang, now_unix};
 use twilight_validate::{command::command as validate_command, message::components as validate_v2};
 
 async fn setup_test_db() -> Database {
@@ -52,6 +52,7 @@ async fn test_all_11_commands_registered_and_valid() {
         "stats",
         "achievements",
         "join",
+        "lang",
         "support",
         "rpg",
         "pet",
@@ -79,6 +80,11 @@ async fn test_all_11_commands_registered_and_valid() {
     assert_eq!(join_cmd.options.len(), 1);
     assert_eq!(join_cmd.options[0].name, "code");
     assert_eq!(join_cmd.options[0].required, Some(true));
+
+    let lang_cmd = cmds.iter().find(|c| c.name == "lang").unwrap();
+    assert_eq!(lang_cmd.options.len(), 1);
+    assert_eq!(lang_cmd.options[0].name, "language");
+    assert_eq!(lang_cmd.options[0].choices.as_ref().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -333,7 +339,7 @@ async fn test_multiplayer_lobby_matchmaking_and_ui_views() {
     assert_eq!(joined.players.len(), 2);
     let (spec_room, added) = mp.toggle_spectator(&room.code, "u3".into()).unwrap();
     assert!(added);
-    validate_v2(&views::render_lobby_v2(&spec_room), true).unwrap();
+    validate_v2(&views::render_lobby_v2(&spec_room, Lang::En), true).unwrap();
 
     // Matchmaking queue pairs two players
     let first = mp
@@ -345,19 +351,22 @@ async fn test_multiplayer_lobby_matchmaking_and_ui_views() {
         .unwrap();
     assert!(matched.is_ok());
 
-    // Validate all UI screens against Discord Components V2 validator
-    validate_v2(&views::render_main_menu_v2(&p1), true).unwrap();
-    validate_v2(&views::render_games_launcher_v2(None), true).unwrap();
-    validate_v2(&views::render_profile_card_v2(&p1, Some(1), &["🏅".into()], true), true).unwrap();
-    let lb = db.get_leaderboard(LeaderboardCategory::Richest, 10, 0).await.unwrap();
-    validate_v2(&views::render_leaderboard_v2(LeaderboardCategory::Richest, &lb, 0, 1, Some(1)), true).unwrap();
-    validate_v2(&views::render_balance_v2(&p1, 0, 0, 0, None), true).unwrap();
-    validate_v2(&views::render_shop_v2(&p1, Some("rod_carbon"), None), true).unwrap();
-    validate_v2(&views::render_inventory_v2(&p1, &[], None), true).unwrap();
-    validate_v2(&views::render_stats_v2(&p1, &[], None), true).unwrap();
-    let achs = LevelingService::get_achievement_statuses(&db, "u1").await.unwrap();
-    validate_v2(&views::render_achievements_v2(&achs, 0, None), true).unwrap();
-    validate_v2(&views::render_multiplayer_hub_v2(None), true).unwrap();
+    // Validate all UI screens against Discord Components V2 validator (English default & Indonesian)
+    for lang in [Lang::En, Lang::Id] {
+        validate_v2(&views::render_main_menu_v2(&p1, lang), true).unwrap();
+        validate_v2(&views::render_games_launcher_v2(None, lang), true).unwrap();
+        validate_v2(&views::render_profile_card_v2(&p1, Some(1), &["🏅".into()], true, lang), true).unwrap();
+        let lb = db.get_leaderboard(LeaderboardCategory::Richest, 10, 0).await.unwrap();
+        validate_v2(&views::render_leaderboard_v2(LeaderboardCategory::Richest, &lb, 0, 1, Some(1), lang), true).unwrap();
+        validate_v2(&views::render_balance_v2(&p1, 0, 0, 0, None, lang), true).unwrap();
+        validate_v2(&views::render_shop_v2(&p1, Some("rod_carbon"), None, lang), true).unwrap();
+        validate_v2(&views::render_inventory_v2(&p1, &[], None, lang), true).unwrap();
+        validate_v2(&views::render_stats_v2(&p1, &[], None, lang), true).unwrap();
+        let achs = LevelingService::get_achievement_statuses(&db, "u1").await.unwrap();
+        validate_v2(&views::render_achievements_v2(&achs, 0, None, lang), true).unwrap();
+        validate_v2(&views::render_multiplayer_hub_v2(None, lang), true).unwrap();
+        validate_v2(&views::render_lang_v2(lang, true), true).unwrap();
+    }
 
     // Anti-spam guard blocks rapid flood
     let guard = AntiSpamGuard::default();
@@ -589,12 +598,14 @@ async fn test_remaining_games_casino_arcade_and_social_flows() {
         validate_v2(&render_session(&g), true).unwrap();
     }
 
-    // Validate Help embeds across all topics
-    for topic in ["overview", "games", "economy", "leveling", "multiplayer"] {
-        let resp = views::render_help(topic);
-        let embeds = resp.data.as_ref().unwrap().embeds.as_ref().unwrap();
-        for e in embeds {
-            twilight_validate::embed::embed(e).unwrap();
+    // Validate Help embeds across all topics in both languages
+    for lang in [Lang::En, Lang::Id] {
+        for topic in ["overview", "games", "economy", "leveling", "multiplayer"] {
+            let resp = views::render_help(topic, lang);
+            let embeds = resp.data.as_ref().unwrap().embeds.as_ref().unwrap();
+            for e in embeds {
+                twilight_validate::embed::embed(e).unwrap();
+            }
         }
     }
 }
@@ -1041,36 +1052,37 @@ async fn test_no_duplicate_custom_ids_across_all_views_and_games() {
     let player = db.get_player("v1").await.unwrap();
 
     // Base Views (including boundary states: total_pages=1, empty inventory, empty achievements)
-    assert_unique_v2("main_menu", &views::render_main_menu_v2(&player));
-    assert_unique_v2("games_launcher", &views::render_games_launcher_v2(None));
+    assert_unique_v2("main_menu", &views::render_main_menu_v2(&player, Lang::En));
+    assert_unique_v2("lang_card", &views::render_lang_v2(Lang::En, false));
+    assert_unique_v2("games_launcher", &views::render_games_launcher_v2(None, Lang::En));
     assert_unique_v2(
         "profile_card",
-        &views::render_profile_card_v2(&player, Some(1), &[], true),
+        &views::render_profile_card_v2(&player, Some(1), &[], true, Lang::En),
     );
     assert_unique_v2(
         "leaderboard_single_page",
-        &views::render_leaderboard_v2(LeaderboardCategory::Richest, &[], 0, 1, None),
+        &views::render_leaderboard_v2(LeaderboardCategory::Richest, &[], 0, 1, None, Lang::En),
     );
     assert_unique_v2(
         "leaderboard_multi_page",
-        &views::render_leaderboard_v2(LeaderboardCategory::MostWins, &[], 1, 3, Some(5)),
+        &views::render_leaderboard_v2(LeaderboardCategory::MostWins, &[], 1, 3, Some(5), Lang::En),
     );
-    assert_unique_v2("balance", &views::render_balance_v2(&player, 0, 0, 0, None));
-    assert_unique_v2("shop_none", &views::render_shop_v2(&player, None, None));
+    assert_unique_v2("balance", &views::render_balance_v2(&player, 0, 0, 0, None, Lang::En));
+    assert_unique_v2("shop_none", &views::render_shop_v2(&player, None, None, Lang::En));
     assert_unique_v2(
         "shop_selected",
-        &views::render_shop_v2(&player, Some("rod_carbon"), None),
+        &views::render_shop_v2(&player, Some("rod_carbon"), None, Lang::En),
     );
-    assert_unique_v2("inventory_empty", &views::render_inventory_v2(&player, &[], None));
-    assert_unique_v2("stats_empty", &views::render_stats_v2(&player, &[], None));
+    assert_unique_v2("inventory_empty", &views::render_inventory_v2(&player, &[], None, Lang::En));
+    assert_unique_v2("stats_empty", &views::render_stats_v2(&player, &[], None, Lang::En));
     let achs = LevelingService::get_achievement_statuses(&db, "v1")
         .await
         .unwrap();
-    assert_unique_v2("achievements_p0", &views::render_achievements_v2(&achs, 0, None));
-    assert_unique_v2("mp_hub", &views::render_multiplayer_hub_v2(None));
+    assert_unique_v2("achievements_p0", &views::render_achievements_v2(&achs, 0, None, Lang::En));
+    assert_unique_v2("mp_hub", &views::render_multiplayer_hub_v2(None, Lang::En));
     assert_unique_v2(
         "support_qris",
-        &views::render_support_v2("https://discord.gg/Nu4a9ytera", "https://vxora.my.id/support"),
+        &views::render_support_v2("https://discord.gg/Nu4a9ytera", "https://vxora.my.id/support", Lang::En),
     );
     assert_eq!(views::support_qris_attachment().filename, "qris.png");
 
@@ -1081,33 +1093,33 @@ async fn test_no_duplicate_custom_ids_across_all_views_and_games() {
     let rpg_stats = RpgService::computed_stats(&db, &ch).await.unwrap();
     let equips = RpgService::get_equipment(&db, "v1").await.unwrap();
     let rpg_inv = RpgService::get_inventory(&db, "v1").await.unwrap();
-    assert_unique_v2("rpg_profile", &ecosystem_views::render_rpg_profile_v2(&ch, &rpg_stats, None));
-    assert_unique_v2("rpg_equip", &ecosystem_views::render_rpg_equipment_v2(&ch, &equips, &rpg_inv, None));
-    assert_unique_v2("rpg_skills", &ecosystem_views::render_rpg_skills_v2(&ch, None));
+    assert_unique_v2("rpg_profile", &ecosystem_views::render_rpg_profile_v2(&ch, &rpg_stats, None, Lang::En));
+    assert_unique_v2("rpg_equip", &ecosystem_views::render_rpg_equipment_v2(&ch, &equips, &rpg_inv, None, Lang::En));
+    assert_unique_v2("rpg_skills", &ecosystem_views::render_rpg_skills_v2(&ch, None, Lang::En));
 
     let mgr = RpgBattleManager::new();
     let battle = RpgService::start_battle(&db, &mgr, "v1", RpgZone::World, false, false)
         .await
         .unwrap();
-    assert_unique_v2("rpg_battle", &ecosystem_views::render_rpg_battle_v2(&battle));
+    assert_unique_v2("rpg_battle", &ecosystem_views::render_rpg_battle_v2(&battle, Lang::En));
 
     let pet = PetService::catch_pet(&db, "v1").await.unwrap();
     let pets = PetService::list_pets(&db, "v1").await.unwrap();
-    assert_unique_v2("pet_profile", &ecosystem_views::render_pet_profile_v2(Some(&pet), &pets, None));
+    assert_unique_v2("pet_profile", &ecosystem_views::render_pet_profile_v2(Some(&pet), &pets, None, Lang::En));
 
     let cards = CardService::list_cards(&db, "v1").await.unwrap();
     let album = CardService::album_stats(&db, "v1").await.unwrap();
-    assert_unique_v2("cards_v2", &ecosystem_views::render_cards_v2(&cards, &album, None, None));
+    assert_unique_v2("cards_v2", &ecosystem_views::render_cards_v2(&cards, &album, None, None, Lang::En));
 
-    assert_unique_v2("guild_none", &ecosystem_views::render_guild_v2(None, &[], &[], None));
+    assert_unique_v2("guild_none", &ecosystem_views::render_guild_v2(None, &[], &[], None, Lang::En));
     let quests = QuestService::ensure_user_quests(&db, "v1").await.unwrap();
-    assert_unique_v2("quests", &ecosystem_views::render_quests_v2(&quests, "all", None));
+    assert_unique_v2("quests", &ecosystem_views::render_quests_v2(&quests, "all", None, Lang::En));
     let bp = BattlePassService::get_or_create(&db, "v1").await.unwrap();
-    assert_unique_v2("battlepass", &ecosystem_views::render_battlepass_v2(&bp, None));
+    assert_unique_v2("battlepass", &ecosystem_views::render_battlepass_v2(&bp, None, Lang::En));
     let ev = EventService::get_active_event(&db).await.unwrap();
-    assert_unique_v2("event", &ecosystem_views::render_event_v2(ev.as_ref(), None, &[], None));
-    assert_unique_v2("prestige", &ecosystem_views::render_prestige_v2(&player, &[], &[], None));
-    assert_unique_v2("marketplace", &ecosystem_views::render_marketplace_v2(&[], &[], &player, None));
+    assert_unique_v2("event", &ecosystem_views::render_event_v2(ev.as_ref(), None, &[], None, Lang::En));
+    assert_unique_v2("prestige", &ecosystem_views::render_prestige_v2(&player, &[], &[], None, Lang::En));
+    assert_unique_v2("marketplace", &ecosystem_views::render_marketplace_v2(&[], &[], &player, None, Lang::En));
 
     // All 21 Games initial renders must have zero duplicate custom_ids
     let gm = GameManager::new();
@@ -1129,6 +1141,34 @@ async fn test_no_duplicate_custom_ids_across_all_views_and_games() {
     assert_eq!(vexora_bot::games::arcade::GATHERING_COOLDOWN_SECS, 420);
     assert_eq!(vexora_bot::utils::format_duration(420), "7 menit");
     assert_eq!(vexora_bot::utils::format_duration(12), "12 detik");
+    assert_eq!(format_duration_lang(420, Lang::En), "7 minutes");
+    assert_eq!(format_duration_lang(12, Lang::En), "12 seconds");
+    assert_eq!(format_duration_lang(420, Lang::Id), "7 menit");
+}
+
+#[tokio::test]
+async fn test_user_language_default_english_and_switch_persists() {
+    let db = setup_test_db().await;
+    let cache = CacheService::connect(None).await;
+    db.ensure_player("l1", "languser", "LangUser", None)
+        .await
+        .unwrap();
+
+    // Default must be English (En)
+    assert_eq!(db.get_user_language_cached(&cache, "l1").await, Lang::En);
+
+    // Switch to Indonesian and verify persistence across cache & DB
+    db.set_user_language(&cache, "l1", Lang::Id).await.unwrap();
+    assert_eq!(db.get_user_language("l1").await, Lang::Id);
+    assert_eq!(db.get_user_language_cached(&cache, "l1").await, Lang::Id);
+
+    // Fresh cache should load Indonesian from DB, then switch back to English
+    let fresh_cache = CacheService::connect(None).await;
+    assert_eq!(db.get_user_language_cached(&fresh_cache, "l1").await, Lang::Id);
+    db.set_user_language(&fresh_cache, "l1", Lang::En)
+        .await
+        .unwrap();
+    assert_eq!(db.get_user_language("l1").await, Lang::En);
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-﻿use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 /// All 21 interactive mini-games supported by Vexora.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -259,6 +259,35 @@ impl GameId {
             Self::SlotMachine => "Putar 3 gulungan neon untuk jackpot hingga 25x taruhan.",
             Self::CoinFlip => "Tebak sisi koin atau tantang pemain lain secara 1v1.",
             Self::DiceRoll => "Lempar dadu d6/2d6/d20 atau duel lemparan tertinggi.",
+        }
+    }
+
+    pub const fn description_lang(self, lang: crate::utils::Lang) -> &'static str {
+        match lang {
+            crate::utils::Lang::Id => self.description(),
+            crate::utils::Lang::En => match self {
+                Self::TicTacToe => "Classic 3x3 duel against Vexora AI or another player.",
+                Self::Rps => "Fast Rock Paper Scissors with PvP & wager support.",
+                Self::Wordle => "Guess the secret 5-letter word in 6 attempts.",
+                Self::Hangman => "Guess letter by letter before running out of lives.",
+                Self::Minesweeper => "Reveal safe tiles on a 4x5 grid, avoid mines, and Cash Out!",
+                Self::ConnectFour => "Connect 4 discs in a row on a 7x6 board vs AI or a friend.",
+                Self::Blackjack => "Beat the dealer closest to 21 with Hit, Stand, or Double.",
+                Self::QuizBattle => "Fast 5-round quiz showdown against players or AI.",
+                Self::Trivia => "Test your knowledge across chosen categories & difficulties.",
+                Self::MathBattle => "5-round speed math duel with combo bonuses.",
+                Self::Bingo => "Complete a row, column, or diagonal on a 5x5 card.",
+                Self::Werewolf => "Day & night social deduction game with friends or AI.",
+                Self::Mafia => "Uncover the Mafia syndicate before all townies are eliminated.",
+                Self::MemoryMatch => "Match 8 emoji card pairs in as few moves as possible.",
+                Self::NumberGuess => "Guess the secret number with Higher/Lower hints.",
+                Self::ReactionTest => "Test your reflex speed in milliseconds when green appears.",
+                Self::Fishing => "Cast your line, reel in rare fish, and sell your catch.",
+                Self::Mining => "Mine precious ores down to Vexora Crystal in deep caverns.",
+                Self::SlotMachine => "Spin 3 neon reels for jackpots up to 25x your wager.",
+                Self::CoinFlip => "Call Heads or Tails or challenge another player 1v1.",
+                Self::DiceRoll => "Roll d6/2d6/d20 or duel for the highest roll.",
+            },
         }
     }
 

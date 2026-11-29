@@ -1,4 +1,4 @@
-﻿use crate::database::Database;
+use crate::database::Database;
 use crate::models::{GameId, VexoraError, VexoraResult};
 use crate::utils::now_unix;
 use crate::utils::theme::{
@@ -165,6 +165,7 @@ pub fn create_social_game(
         finished: false,
         created_at: now_unix(),
         last_rewards: HashMap::new(),
+        lang: crate::utils::Lang::En,
         state: match kind {
             SocialKind::Werewolf => GameState::Werewolf(st),
             SocialKind::Mafia => GameState::Mafia(st),

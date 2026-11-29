@@ -27,6 +27,7 @@ use crate::utils::theme::{
     v2_text, v2_update, v2_update_with_attachments,
 };
 use crate::utils::validation::{MAX_TRANSFER_AMOUNT, normalize_room_code, parse_positive_amount};
+use crate::utils::{Lang, format_duration_lang, tr};
 use rand::RngExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -140,9 +141,13 @@ async fn handle_interaction(ctx: Arc<BotContext>, interaction: Interaction) {
         return;
     };
     let actor_id = actor.id.to_string();
+    let lang = ctx
+        .db
+        .get_user_language_cached(&ctx.cache, &actor_id)
+        .await;
 
     if let Err(err) = ctx.antispam.check(&actor_id) {
-        ctx.respond(&interaction, &error_to_response(&err)).await;
+        ctx.respond(&interaction, &error_to_response(&err, lang)).await;
         return;
     }
 
@@ -172,50 +177,78 @@ async fn handle_interaction(ctx: Arc<BotContext>, interaction: Interaction) {
         }
         Some(InteractionData::MessageComponent(comp_data)) => {
             let data = comp_data.clone();
-            handle_component_interaction(ctx.clone(), &interaction, &data).await
+            handle_component_interaction(ctx.clone(), &interaction, &data, lang).await
         }
         Some(InteractionData::ModalSubmit(modal_data)) => {
             let data = modal_data.clone();
-            handle_modal_interaction(ctx.clone(), &interaction, &data).await
+            handle_modal_interaction(ctx.clone(), &interaction, &data, lang).await
         }
         _ => Ok(()),
     };
 
     if let Err(err) = result {
-        ctx.respond(&interaction, &error_to_response(&err)).await;
+        ctx.respond(&interaction, &error_to_response(&err, lang)).await;
     }
 }
 
-fn error_to_response(err: &VexoraError) -> InteractionResponse {
+fn error_to_response(err: &VexoraError, lang: Lang) -> InteractionResponse {
     match err {
         VexoraError::CooldownActive { remaining_secs } => v2_error_ephemeral(
-            "Cooldown Aktif",
-            &format!(
-                "⏳ Tunggu **{}** lagi sebelum menggunakan fitur ini.",
-                crate::utils::format_duration(*remaining_secs)
-            ),
+            tr(lang, "Cooldown Active", "Cooldown Aktif"),
+            &match lang {
+                Lang::En => format!(
+                    "⏳ Please wait **{}** before using this feature again.",
+                    format_duration_lang(*remaining_secs, lang)
+                ),
+                Lang::Id => format!(
+                    "⏳ Tunggu **{}** lagi sebelum menggunakan fitur ini.",
+                    format_duration_lang(*remaining_secs, lang)
+                ),
+            },
         ),
         VexoraError::InsufficientFunds { needed, available } => v2_error_ephemeral(
-            "Saldo Tidak Mencukupi",
-            &format!(
-                "🪙 Kamu butuh **{} Coins**, tetapi Wallet kamu hanya memiliki **{} Coins**.\nGunakan `/daily` atau tarik saldo dari Bank di `/balance`!",
-                format_coins(*needed),
-                format_coins(*available)
-            ),
+            tr(lang, "Insufficient Balance", "Saldo Tidak Mencukupi"),
+            &match lang {
+                Lang::En => format!(
+                    "🪙 You need **{} Coins**, but your Wallet only has **{} Coins**.\nUse `/daily` or withdraw from your Bank in `/balance`!",
+                    format_coins(*needed),
+                    format_coins(*available)
+                ),
+                Lang::Id => format!(
+                    "🪙 Kamu butuh **{} Coins**, tetapi Wallet kamu hanya memiliki **{} Coins**.\nGunakan `/daily` atau tarik saldo dari Bank di `/balance`!",
+                    format_coins(*needed),
+                    format_coins(*available)
+                ),
+            },
         ),
         VexoraError::UnauthorizedAction => v2_error_ephemeral(
-            "Akses Ditolak",
-            "Bukan giliranmu atau interaksi ini milik pemain lain.",
+            tr(lang, "Access Denied", "Akses Ditolak"),
+            tr(
+                lang,
+                "It's not your turn or this interaction belongs to another player.",
+                "Bukan giliranmu atau interaksi ini milik pemain lain.",
+            ),
         ),
         VexoraError::RateLimited => v2_error_ephemeral(
             "Anti-Spam",
-            "Terlalu banyak interaksi berturut-turut! Tunggu 1-2 detik.",
+            tr(
+                lang,
+                "Too many interactions in a row! Please wait 1-2 seconds.",
+                "Terlalu banyak interaksi berturut-turut! Tunggu 1-2 detik.",
+            ),
         ),
         VexoraError::SessionEnded => v2_error_ephemeral(
-            "Sesi Berakhir",
-            "Sesi permainan ini sudah berakhir. Mulai game baru lewat `/games`!",
+            tr(lang, "Session Ended", "Sesi Berakhir"),
+            tr(
+                lang,
+                "This game session has ended. Start a new game via `/games`!",
+                "Sesi permainan ini sudah berakhir. Mulai game baru lewat `/games`!",
+            ),
         ),
-        _ => v2_error_ephemeral("Terjadi Kesalahan", &err.to_string()),
+        _ => v2_error_ephemeral(
+            tr(lang, "An Error Occurred", "Terjadi Kesalahan"),
+            &err.to_string(),
+        ),
     }
 }
 
@@ -241,10 +274,11 @@ async fn handle_component_interaction(
     ctx: Arc<BotContext>,
     interaction: &Interaction,
     data: &MessageComponentInteractionData,
+    lang: Lang,
 ) -> VexoraResult<()> {
     let actor = interaction
         .author()
-        .ok_or_else(|| VexoraError::Internal("User tidak ditemukan.".into()))?;
+        .ok_or_else(|| VexoraError::Internal("User not found.".into()))?;
     let user_id = actor.id.to_string();
     let display_name = user_display_name(actor);
     let avatar_url = user_avatar_url(actor);
@@ -255,15 +289,24 @@ async fn handle_component_interaction(
 
     let cid = data.custom_id.as_str();
 
+    // Language selector buttons: lang:set:<en|id>
+    if let Some(target_lang) = cid.strip_prefix("lang:set:") {
+        let new_lang = Lang::from_str(target_lang);
+        ctx.db.set_user_language(&ctx.cache, &user_id, new_lang).await?;
+        ctx.respond(interaction, &v2_update(views::render_lang_v2(new_lang, true)))
+            .await;
+        return Ok(());
+    }
+
     // 0. VEXORA Ecosystem Interactions (RPG, Pets, Cards, Guilds, Tournaments, Market, Quests, BP, Events, Prestige)
-    if ecosystem::handle_eco_component(&ctx, interaction, data, &user_id, &player).await? {
+    if ecosystem::handle_eco_component(&ctx, interaction, data, &user_id, &player, lang).await? {
         return Ok(());
     }
 
     // 1. Help Select Menu
     if cid == "help:topic" {
         let topic = data.values.first().map(String::as_str).unwrap_or("overview");
-        let mut resp = views::render_help(topic);
+        let mut resp = views::render_help(topic, lang);
         resp.kind = twilight_model::http::interaction::InteractionResponseType::UpdateMessage;
         ctx.respond(interaction, &resp).await;
         return Ok(());
@@ -273,7 +316,7 @@ async fn handle_component_interaction(
     if let Some(target) = cid.strip_prefix("nav:") {
         if target == "support" {
             let (discord_url, web_url) = views::support_urls();
-            let comps = views::render_support_v2(&discord_url, &web_url);
+            let comps = views::render_support_v2(&discord_url, &web_url, lang);
             let atts = vec![views::support_qris_attachment()];
             let resp = if message_is_v2(interaction) {
                 v2_update_with_attachments(comps, atts)
@@ -284,9 +327,10 @@ async fn handle_component_interaction(
             return Ok(());
         }
         let comps = match target {
-            "menu" => views::render_main_menu_v2(&player),
-            "games" => views::render_games_launcher_v2(None),
-            "mp_hub" => views::render_multiplayer_hub_v2(None),
+            "menu" => views::render_main_menu_v2(&player, lang),
+            "lang" => views::render_lang_v2(lang, false),
+            "games" => views::render_games_launcher_v2(None, lang),
+            "mp_hub" => views::render_multiplayer_hub_v2(None, lang),
             "profile" => {
                 let rank = ctx
                     .db
@@ -302,7 +346,7 @@ async fn handle_component_interaction(
                             .map(|a| a.badge.to_string())
                     })
                     .collect();
-                views::render_profile_card_v2(&player, rank, &badges, true)
+                views::render_profile_card_v2(&player, rank, &badges, true, lang)
             }
             "leaderboard" => {
                 let total = ctx.db.count_players().await?;
@@ -321,29 +365,30 @@ async fn handle_component_interaction(
                     0,
                     total_pages,
                     rank,
+                    lang,
                 )
             }
             "balance" => {
                 let d = ctx.db.remaining_cooldown(&user_id, "daily").await?;
                 let w = ctx.db.remaining_cooldown(&user_id, "weekly").await?;
                 let wk = ctx.db.remaining_cooldown(&user_id, "work").await?;
-                views::render_balance_v2(&player, d, w, wk, None)
+                views::render_balance_v2(&player, d, w, wk, None, lang)
             }
-            "shop" => views::render_shop_v2(&player, None, None),
+            "shop" => views::render_shop_v2(&player, None, None, lang),
             "inventory" => {
                 let items = ctx.db.get_inventory(&user_id).await?;
-                views::render_inventory_v2(&player, &items, None)
+                views::render_inventory_v2(&player, &items, None, lang)
             }
             "stats" => {
                 let stats = ctx.db.get_game_stats(&user_id).await?;
-                views::render_stats_v2(&player, &stats, None)
+                views::render_stats_v2(&player, &stats, None, lang)
             }
             "achievements" => {
                 let _ = LevelingService::evaluate_achievements(&ctx.db, &user_id).await?;
                 let st = LevelingService::get_achievement_statuses(&ctx.db, &user_id).await?;
-                views::render_achievements_v2(&st, 0, None)
+                views::render_achievements_v2(&st, 0, None, lang)
             }
-            _ => views::render_main_menu_v2(&player),
+            _ => views::render_main_menu_v2(&player, lang),
         };
         ctx.respond(interaction, &smart_v2_reply(interaction, comps))
             .await;
@@ -354,14 +399,14 @@ async fn handle_component_interaction(
     if cid == "games:cat" {
         let val = data.values.first().map(String::as_str).unwrap_or("all");
         let cat = if val == "all" { None } else { GameCategory::from_str(val) };
-        ctx.respond(interaction, &v2_update(views::render_games_launcher_v2(cat)))
+        ctx.respond(interaction, &v2_update(views::render_games_launcher_v2(cat, lang)))
             .await;
         return Ok(());
     }
     if cid == "games:launch" {
         let g_str = data.values.first().map(String::as_str).unwrap_or("");
         let game = GameId::from_str(g_str)
-            .ok_or_else(|| VexoraError::Validation("Game tidak valid.".into()))?;
+            .ok_or_else(|| VexoraError::Validation(tr(lang, "Invalid game.", "Game tidak valid.").into()))?;
         let sid = launch_solo_game(
             &ctx.db,
             &ctx.games,
@@ -374,14 +419,15 @@ async fn handle_component_interaction(
         )
         .await?;
         let arc = ctx.games.get_session(&sid)?;
-        let guard = arc.lock().await;
+        let mut guard = arc.lock().await;
+        guard.lang = lang;
         ctx.respond(interaction, &v2_response(render_session(&guard)))
             .await;
         return Ok(());
     }
     if let Some(game_str) = cid.strip_prefix("game:replay:") {
         let game = GameId::from_str(game_str)
-            .ok_or_else(|| VexoraError::Validation("Game tidak valid.".into()))?;
+            .ok_or_else(|| VexoraError::Validation(tr(lang, "Invalid game.", "Game tidak valid.").into()))?;
         let sid = launch_solo_game(
             &ctx.db,
             &ctx.games,
@@ -394,7 +440,8 @@ async fn handle_component_interaction(
         )
         .await?;
         let arc = ctx.games.get_session(&sid)?;
-        let guard = arc.lock().await;
+        let mut guard = arc.lock().await;
+        guard.lang = lang;
         ctx.respond(interaction, &v2_response(render_session(&guard)))
             .await;
         return Ok(());
@@ -497,6 +544,7 @@ async fn handle_component_interaction(
                 0,
                 total_pages,
                 rank,
+                lang,
             )),
         )
         .await;
@@ -522,6 +570,7 @@ async fn handle_component_interaction(
                 safe_page,
                 total_pages,
                 rank,
+                lang,
             )),
         )
         .await;
@@ -531,9 +580,9 @@ async fn handle_component_interaction(
     // 6. Economy Actions & Modals
     if cid == "econ:daily" || cid == "econ:weekly" || cid == "econ:work" {
         let receipt = match cid {
-            "econ:daily" => EconomyService::claim_daily(&ctx.db, &user_id).await?,
-            "econ:weekly" => EconomyService::claim_weekly(&ctx.db, &user_id).await?,
-            _ => EconomyService::work(&ctx.db, &user_id).await?,
+            "econ:daily" => EconomyService::claim_daily_lang(&ctx.db, &user_id, lang).await?,
+            "econ:weekly" => EconomyService::claim_weekly_lang(&ctx.db, &user_id, lang).await?,
+            _ => EconomyService::work_lang(&ctx.db, &user_id, lang).await?,
         };
         let updated = ctx.db.get_player(&user_id).await?;
         let d = ctx.db.remaining_cooldown(&user_id, "daily").await?;
@@ -542,7 +591,7 @@ async fn handle_component_interaction(
         let banner = format!("### ✅ {}\n{}", receipt.title, receipt.description);
         ctx.respond(
             interaction,
-            &v2_update(views::render_balance_v2(&updated, d, w, wk, Some(&banner))),
+            &v2_update(views::render_balance_v2(&updated, d, w, wk, Some(&banner), lang)),
         )
         .await;
         return Ok(());
@@ -550,11 +599,11 @@ async fn handle_component_interaction(
     if cid == "econ:deposit_modal" {
         let modal = v2_modal(
             "econ:modal:deposit",
-            "Deposit Vexora Coins ke Bank",
+            tr(lang, "Deposit Vexora Coins to Bank", "Deposit Vexora Coins ke Bank"),
             vec![(
                 "amount",
-                "Jumlah Coin yang ingin disimpan",
-                Some("Contoh: 500"),
+                tr(lang, "Coin amount to deposit", "Jumlah Coin yang ingin disimpan"),
+                Some(tr(lang, "Example: 500", "Contoh: 500")),
                 true,
                 1,
                 10,
@@ -567,11 +616,11 @@ async fn handle_component_interaction(
     if cid == "econ:withdraw_modal" {
         let modal = v2_modal(
             "econ:modal:withdraw",
-            "Tarik Vexora Coins dari Bank",
+            tr(lang, "Withdraw Vexora Coins from Bank", "Tarik Vexora Coins dari Bank"),
             vec![(
                 "amount",
-                "Jumlah Coin yang ingin ditarik",
-                Some("Contoh: 500"),
+                tr(lang, "Coin amount to withdraw", "Jumlah Coin yang ingin ditarik"),
+                Some(tr(lang, "Example: 500", "Contoh: 500")),
                 true,
                 1,
                 10,
@@ -585,10 +634,14 @@ async fn handle_component_interaction(
         let resp = v2_ephemeral(vec![v2_container(
             COLOR_BLUE,
             vec![
-                v2_text("### 🤝 Transfer Coin\nPilih pemain tujuan dari dropdown di bawah:"),
+                v2_text(tr(
+                    lang,
+                    "### 🤝 Transfer Coins\nSelect a recipient from the dropdown below:",
+                    "### 🤝 Transfer Coin\nPilih pemain tujuan dari dropdown di bawah:",
+                )),
                 v2_action_row(vec![v2_select_user(
                     "econ:transfer_user",
-                    "Pilih penerima transfer...",
+                    tr(lang, "Choose recipient...", "Pilih penerima transfer..."),
                     false,
                 )]),
             ],
@@ -600,15 +653,19 @@ async fn handle_component_interaction(
         let target_id_str = data
             .values
             .first()
-            .ok_or_else(|| VexoraError::Validation("Pilih penerima terlebih dahulu.".into()))?;
+            .ok_or_else(|| VexoraError::Validation(tr(lang, "Select a recipient first.", "Pilih penerima terlebih dahulu.").into()))?;
         if target_id_str == &user_id {
-            return Err(VexoraError::Validation("Tidak bisa transfer ke dirimu sendiri.".into()));
+            return Err(VexoraError::Validation(
+                tr(lang, "You cannot transfer coins to yourself.", "Tidak bisa transfer ke dirimu sendiri.").into(),
+            ));
         }
         if let Some(resolved) = &data.resolved {
             if let Ok(uid) = target_id_str.parse::<u64>() {
                 if let Some(u) = resolved.users.get(&Id::new(uid)) {
                     if u.bot {
-                        return Err(VexoraError::Validation("Tidak bisa transfer coin ke Bot!".into()));
+                        return Err(VexoraError::Validation(
+                            tr(lang, "Cannot transfer coins to a Bot!", "Tidak bisa transfer coin ke Bot!").into(),
+                        ));
                     }
                     let u_disp = user_display_name(u);
                     let u_av = user_avatar_url(u);
@@ -623,8 +680,8 @@ async fn handle_component_interaction(
             "Transfer Vexora Coins",
             vec![(
                 "amount",
-                "Jumlah Coin yang akan dikirim",
-                Some("Contoh: 250"),
+                tr(lang, "Coin amount to send", "Jumlah Coin yang akan dikirim"),
+                Some(tr(lang, "Example: 250", "Contoh: 250")),
                 true,
                 1,
                 10,
@@ -638,47 +695,47 @@ async fn handle_component_interaction(
     // 7. Shop & Inventory
     if cid == "shop:buy_select" {
         let item_id = data.values.first().map(String::as_str).unwrap_or("");
-        let receipt = EconomyService::buy_item(&ctx.db, &user_id, item_id, 1).await?;
+        let receipt = EconomyService::buy_item_lang(&ctx.db, &user_id, item_id, 1, lang).await?;
         let updated = ctx.db.get_player(&user_id).await?;
         let notice = format!("### ✅ {}\n{}", receipt.title, receipt.description);
         ctx.respond(
             interaction,
-            &v2_update(views::render_shop_v2(&updated, Some(item_id), Some(&notice))),
+            &v2_update(views::render_shop_v2(&updated, Some(item_id), Some(&notice), lang)),
         )
         .await;
         return Ok(());
     }
     if let Some(item_id) = cid.strip_prefix("shop:buy1:") {
-        let receipt = EconomyService::buy_item(&ctx.db, &user_id, item_id, 1).await?;
+        let receipt = EconomyService::buy_item_lang(&ctx.db, &user_id, item_id, 1, lang).await?;
         let updated = ctx.db.get_player(&user_id).await?;
         let notice = format!("### ✅ {}\n{}", receipt.title, receipt.description);
         ctx.respond(
             interaction,
-            &v2_update(views::render_shop_v2(&updated, Some(item_id), Some(&notice))),
+            &v2_update(views::render_shop_v2(&updated, Some(item_id), Some(&notice), lang)),
         )
         .await;
         return Ok(());
     }
     if let Some(item_id) = cid.strip_prefix("shop:buy5:") {
-        let receipt = EconomyService::buy_item(&ctx.db, &user_id, item_id, 5).await?;
+        let receipt = EconomyService::buy_item_lang(&ctx.db, &user_id, item_id, 5, lang).await?;
         let updated = ctx.db.get_player(&user_id).await?;
         let notice = format!("### ✅ {}\n{}", receipt.title, receipt.description);
         ctx.respond(
             interaction,
-            &v2_update(views::render_shop_v2(&updated, Some(item_id), Some(&notice))),
+            &v2_update(views::render_shop_v2(&updated, Some(item_id), Some(&notice), lang)),
         )
         .await;
         return Ok(());
     }
     if cid == "inv:use" {
         let item_id = data.values.first().map(String::as_str).unwrap_or("");
-        let receipt = EconomyService::use_or_equip_item(&ctx.db, &user_id, item_id).await?;
+        let receipt = EconomyService::use_or_equip_item_lang(&ctx.db, &user_id, item_id, lang).await?;
         let updated = ctx.db.get_player(&user_id).await?;
         let items = ctx.db.get_inventory(&user_id).await?;
         let notice = format!("### ✅ {}\n{}", receipt.title, receipt.description);
         ctx.respond(
             interaction,
-            &v2_update(views::render_inventory_v2(&updated, &items, Some(&notice))),
+            &v2_update(views::render_inventory_v2(&updated, &items, Some(&notice), lang)),
         )
         .await;
         return Ok(());
@@ -691,7 +748,7 @@ async fn handle_component_interaction(
         let stats = ctx.db.get_game_stats(&user_id).await?;
         ctx.respond(
             interaction,
-            &v2_update(views::render_stats_v2(&player, &stats, filter)),
+            &v2_update(views::render_stats_v2(&player, &stats, filter, lang)),
         )
         .await;
         return Ok(());
@@ -701,13 +758,18 @@ async fn handle_component_interaction(
             LevelingService::claim_all_achievements(&ctx.db, &user_id).await?;
         let st = LevelingService::get_achievement_statuses(&ctx.db, &user_id).await?;
         let banner = if cnt > 0 {
-            format_claim_banner(cnt, coins, xp, lvl)
+            format_claim_banner(cnt, coins, xp, lvl, lang)
         } else {
-            "Tidak ada hadiah achievement yang siap diklaim saat ini.".to_string()
+            tr(
+                lang,
+                "No achievement rewards ready to claim right now.",
+                "Tidak ada hadiah achievement yang siap diklaim saat ini.",
+            )
+            .to_string()
         };
         ctx.respond(
             interaction,
-            &v2_update(views::render_achievements_v2(&st, 0, Some(&banner))),
+            &v2_update(views::render_achievements_v2(&st, 0, Some(&banner), lang)),
         )
         .await;
         return Ok(());
@@ -717,7 +779,7 @@ async fn handle_component_interaction(
         let st = LevelingService::get_achievement_statuses(&ctx.db, &user_id).await?;
         ctx.respond(
             interaction,
-            &v2_update(views::render_achievements_v2(&st, page, None)),
+            &v2_update(views::render_achievements_v2(&st, page, None, lang)),
         )
         .await;
         return Ok(());
@@ -727,7 +789,7 @@ async fn handle_component_interaction(
     if cid == "mp:create_public" || cid == "mp:create_private" {
         let g_str = data.values.first().map(String::as_str).unwrap_or("");
         let game = GameId::from_str(g_str)
-            .ok_or_else(|| VexoraError::Validation("Game multiplayer tidak valid.".into()))?;
+            .ok_or_else(|| VexoraError::Validation(tr(lang, "Invalid multiplayer game.", "Game multiplayer tidak valid.").into()))?;
         let vis = if cid == "mp:create_private" {
             LobbyVisibility::Private
         } else {
@@ -737,18 +799,18 @@ async fn handle_component_interaction(
         let room = ctx
             .multiplayer
             .create_lobby(game, user_id, display_name, channel_id, vis, 0)?;
-        ctx.respond(interaction, &v2_response(views::render_lobby_v2(&room)))
+        ctx.respond(interaction, &v2_response(views::render_lobby_v2(&room, lang)))
             .await;
         return Ok(());
     }
     if cid == "mp:join_modal" {
         let modal = v2_modal(
             "mp:modal:join",
-            "Gabung Private / Public Room",
+            tr(lang, "Join Private / Public Room", "Gabung Private / Public Room"),
             vec![(
                 "code",
-                "Masukkan Kode Room (6 karakter)",
-                Some("Contoh: NX4K9A"),
+                tr(lang, "Enter Room Code (6 characters)", "Masukkan Kode Room (6 karakter)"),
+                Some(tr(lang, "Example: NX4K9A", "Contoh: NX4K9A")),
                 true,
                 4,
                 8,
@@ -761,7 +823,7 @@ async fn handle_component_interaction(
     if cid == "mp:matchmake" {
         let g_str = data.values.first().map(String::as_str).unwrap_or("");
         let game = GameId::from_str(g_str)
-            .ok_or_else(|| VexoraError::Validation("Game matchmaking tidak valid.".into()))?;
+            .ok_or_else(|| VexoraError::Validation(tr(lang, "Invalid matchmaking game.", "Game matchmaking tidak valid.").into()))?;
         let channel_id = interaction.channel.as_ref().map(|c| c.id.get()).unwrap_or(0);
         match ctx
             .multiplayer
@@ -780,7 +842,8 @@ async fn handle_component_interaction(
                 ];
                 let sid = launch_multiplayer_game(&ctx.db, &ctx.games, game, players, 0).await?;
                 let arc = ctx.games.get_session(&sid)?;
-                let guard = arc.lock().await;
+                let mut guard = arc.lock().await;
+                guard.lang = lang;
                 ctx.respond(interaction, &v2_response(render_session(&guard)))
                     .await;
             }
@@ -789,14 +852,21 @@ async fn handle_component_interaction(
                     COLOR_PURPLE,
                     vec![
                         v2_text(format!("## ⚡ Matchmaking — {} {}", game.emoji(), game.display_name())),
-                        v2_text(format!(
-                            "🔍 **{}** masuk antrean matchmaking! (Antrean saat ini: **{q_len}** pemain)\nPemain berikutnya yang klik Quick Match untuk **{}** akan langsung dipasangkan!",
-                            display_name,
-                            game.display_name()
-                        )),
+                        v2_text(match lang {
+                            Lang::En => format!(
+                                "🔍 **{}** entered the matchmaking queue! (Current queue: **{q_len}** player(s))\nThe next player clicking Quick Match for **{}** will be paired automatically!",
+                                display_name,
+                                game.display_name()
+                            ),
+                            Lang::Id => format!(
+                                "🔍 **{}** masuk antrean matchmaking! (Antrean saat ini: **{q_len}** pemain)\nPemain berikutnya yang klik Quick Match untuk **{}** akan langsung dipasangkan!",
+                                display_name,
+                                game.display_name()
+                            ),
+                        }),
                         v2_action_row(vec![v2_btn(
                             format!("mp:cancel:{}", game.as_str()),
-                            "❌ Keluar Antrean",
+                            tr(lang, "❌ Leave Queue", "❌ Keluar Antrean"),
                             ButtonStyle::Danger,
                             false,
                         )]),
@@ -809,15 +879,18 @@ async fn handle_component_interaction(
     }
     if let Some(g_str) = cid.strip_prefix("mp:cancel:") {
         let game = GameId::from_str(g_str)
-            .ok_or_else(|| VexoraError::Validation("Game tidak valid.".into()))?;
+            .ok_or_else(|| VexoraError::Validation(tr(lang, "Invalid game.", "Game tidak valid.").into()))?;
         ctx.multiplayer.leave_queue(game, &user_id);
         ctx.respond(
             interaction,
             &v2_update(vec![v2_container(
                 COLOR_BLUE,
                 vec![
-                    v2_text(format!("❌ **{}** keluar dari antrean matchmaking.", display_name)),
-                    v2_action_row(vec![v2_btn("nav:mp_hub", "🌐 Kembali ke Hub", ButtonStyle::Primary, false)]),
+                    v2_text(match lang {
+                        Lang::En => format!("❌ **{}** left the matchmaking queue.", display_name),
+                        Lang::Id => format!("❌ **{}** keluar dari antrean matchmaking.", display_name),
+                    }),
+                    v2_action_row(vec![v2_btn("nav:mp_hub", tr(lang, "🌐 Back to Hub", "🌐 Kembali ke Hub"), ButtonStyle::Primary, false)]),
                 ],
             )]),
         )
@@ -834,26 +907,26 @@ async fn handle_component_interaction(
                 let room = ctx
                     .multiplayer
                     .join_lobby(code, user_id, display_name, false)?;
-                ctx.respond(interaction, &v2_update(views::render_lobby_v2(&room)))
+                ctx.respond(interaction, &v2_update(views::render_lobby_v2(&room, lang)))
                     .await;
             }
             "leave" => {
                 let room = ctx.multiplayer.leave_lobby(code, &user_id)?;
-                ctx.respond(interaction, &v2_update(views::render_lobby_v2(&room)))
+                ctx.respond(interaction, &v2_update(views::render_lobby_v2(&room, lang)))
                     .await;
             }
             "spec" => {
                 let (room, _) = ctx.multiplayer.toggle_spectator(code, user_id)?;
-                ctx.respond(interaction, &v2_update(views::render_lobby_v2(&room)))
+                ctx.respond(interaction, &v2_update(views::render_lobby_v2(&room, lang)))
                     .await;
             }
             "invite" => {
                 let friend_id = data
                     .values
                     .first()
-                    .ok_or_else(|| VexoraError::Validation("Pilih teman untuk diundang.".into()))?;
+                    .ok_or_else(|| VexoraError::Validation(tr(lang, "Select a friend to invite.", "Pilih teman untuk diundang.").into()))?;
                 let room = ctx.multiplayer.invite_friend(code, friend_id.clone())?;
-                ctx.respond(interaction, &v2_update(views::render_lobby_v2(&room)))
+                ctx.respond(interaction, &v2_update(views::render_lobby_v2(&room, lang)))
                     .await;
             }
             "start" => {
@@ -862,9 +935,11 @@ async fn handle_component_interaction(
                     .lobbies
                     .get(code)
                     .map(|r| r.value().clone())
-                    .ok_or_else(|| VexoraError::NotFound("Lobby tidak ditemukan.".into()))?;
+                    .ok_or_else(|| VexoraError::NotFound(tr(lang, "Lobby not found.", "Lobby tidak ditemukan.").into()))?;
                 if room.host_id != user_id {
-                    return Err(VexoraError::Validation("Hanya Host yang dapat memulai game!".into()));
+                    return Err(VexoraError::Validation(
+                        tr(lang, "Only the Host can start the game!", "Hanya Host yang dapat memulai game!").into(),
+                    ));
                 }
                 if room.status != LobbyStatus::Waiting {
                     return Err(VexoraError::SessionEnded);
@@ -882,6 +957,7 @@ async fn handle_component_interaction(
                 let _ = ctx.multiplayer.mark_in_game(code);
                 let arc = ctx.games.get_session(&sid)?;
                 let mut guard = arc.lock().await;
+                guard.lang = lang;
                 guard.spectators.extend(room.spectators);
                 ctx.respond(interaction, &v2_update(render_session(&guard)))
                     .await;
@@ -900,13 +976,13 @@ async fn handle_component_interaction(
             .challenges
             .get(chal_id)
             .map(|e| e.value().clone())
-            .ok_or_else(|| VexoraError::NotFound("Tantangan sudah kedaluwarsa.".into()))?;
+            .ok_or_else(|| VexoraError::NotFound(tr(lang, "Challenge has expired.", "Tantangan sudah kedaluwarsa.").into()))?;
 
         if user_id != invite.target_id && !(action == "decline" && user_id == invite.challenger_id) {
-            return Err(VexoraError::Validation(format!(
-                "Hanya **{}** yang bisa merespons tantangan ini!",
-                invite.target_name
-            )));
+            return Err(VexoraError::Validation(match lang {
+                Lang::En => format!("Only **{}** can respond to this challenge!", invite.target_name),
+                Lang::Id => format!("Hanya **{}** yang bisa merespons tantangan ini!", invite.target_name),
+            }));
         }
         let invite = ctx.multiplayer.take_challenge(chal_id)?;
         if action == "decline" {
@@ -914,8 +990,9 @@ async fn handle_component_interaction(
                 interaction,
                 &v2_update(views::render_challenge_v2(
                     &invite,
-                    Some("❌ **Tantangan ditolak.**"),
+                    Some(tr(lang, "❌ **Challenge declined.**", "❌ **Tantangan ditolak.**")),
                     true,
+                    lang,
                 )),
             )
             .await;
@@ -935,7 +1012,8 @@ async fn handle_component_interaction(
         let sid = launch_multiplayer_game(&ctx.db, &ctx.games, invite.game, players, invite.wager)
             .await?;
         let arc = ctx.games.get_session(&sid)?;
-        let guard = arc.lock().await;
+        let mut guard = arc.lock().await;
+        guard.lang = lang;
         ctx.respond(interaction, &v2_update(render_session(&guard)))
             .await;
         return Ok(());
@@ -972,10 +1050,11 @@ async fn handle_modal_interaction(
     ctx: Arc<BotContext>,
     interaction: &Interaction,
     data: &ModalInteractionData,
+    lang: Lang,
 ) -> VexoraResult<()> {
     let actor = interaction
         .author()
-        .ok_or_else(|| VexoraError::Internal("User tidak ditemukan.".into()))?;
+        .ok_or_else(|| VexoraError::Internal("User not found.".into()))?;
     let user_id = actor.id.to_string();
     let display_name = user_display_name(actor);
     let avatar_url = user_avatar_url(actor);
@@ -991,7 +1070,7 @@ async fn handle_modal_interaction(
         let sid = parts.next().unwrap_or("");
         let kind = parts.next().unwrap_or("");
         let input = extract_modal_input(&data.components, "guess")
-            .ok_or_else(|| VexoraError::Validation("Input tidak boleh kosong.".into()))?;
+            .ok_or_else(|| VexoraError::Validation(tr(lang, "Input cannot be empty.", "Input tidak boleh kosong.").into()))?;
         let arc = ctx.games.get_session(sid)?;
         let comps = {
             let mut guard = arc.lock().await;
@@ -1005,7 +1084,7 @@ async fn handle_modal_interaction(
     if cid == "econ:modal:deposit" {
         let raw = extract_modal_input(&data.components, "amount").unwrap_or_default();
         let amount = parse_positive_amount(&raw, MAX_TRANSFER_AMOUNT)?;
-        let receipt = EconomyService::deposit(&ctx.db, &user_id, amount).await?;
+        let receipt = EconomyService::deposit_lang(&ctx.db, &user_id, amount, lang).await?;
         let updated = ctx.db.get_player(&user_id).await?;
         let d = ctx.db.remaining_cooldown(&user_id, "daily").await?;
         let w = ctx.db.remaining_cooldown(&user_id, "weekly").await?;
@@ -1013,7 +1092,7 @@ async fn handle_modal_interaction(
         let banner = format!("### ✅ {}\n{}", receipt.title, receipt.description);
         ctx.respond(
             interaction,
-            &v2_update(views::render_balance_v2(&updated, d, w, wk, Some(&banner))),
+            &v2_update(views::render_balance_v2(&updated, d, w, wk, Some(&banner), lang)),
         )
         .await;
         return Ok(());
@@ -1021,7 +1100,7 @@ async fn handle_modal_interaction(
     if cid == "econ:modal:withdraw" {
         let raw = extract_modal_input(&data.components, "amount").unwrap_or_default();
         let amount = parse_positive_amount(&raw, MAX_TRANSFER_AMOUNT)?;
-        let receipt = EconomyService::withdraw(&ctx.db, &user_id, amount).await?;
+        let receipt = EconomyService::withdraw_lang(&ctx.db, &user_id, amount, lang).await?;
         let updated = ctx.db.get_player(&user_id).await?;
         let d = ctx.db.remaining_cooldown(&user_id, "daily").await?;
         let w = ctx.db.remaining_cooldown(&user_id, "weekly").await?;
@@ -1029,7 +1108,7 @@ async fn handle_modal_interaction(
         let banner = format!("### ✅ {}\n{}", receipt.title, receipt.description);
         ctx.respond(
             interaction,
-            &v2_update(views::render_balance_v2(&updated, d, w, wk, Some(&banner))),
+            &v2_update(views::render_balance_v2(&updated, d, w, wk, Some(&banner), lang)),
         )
         .await;
         return Ok(());
@@ -1041,14 +1120,15 @@ async fn handle_modal_interaction(
             .db
             .find_player(target_id)
             .await?
-            .ok_or_else(|| VexoraError::NotFound("Penerima belum terdaftar di Vexora.".into()))?;
-        let receipt = EconomyService::transfer(
+            .ok_or_else(|| VexoraError::NotFound(tr(lang, "Recipient is not registered on Vexora.", "Penerima belum terdaftar di Vexora.").into()))?;
+        let receipt = EconomyService::transfer_lang(
             &ctx.db,
             &user_id,
             target_id,
             &target_player.username,
             &target_player.display_name,
             amount,
+            lang,
         )
         .await?;
         ctx.respond(
@@ -1066,7 +1146,7 @@ async fn handle_modal_interaction(
         let room = ctx
             .multiplayer
             .join_lobby(&code, user_id, display_name, true)?;
-        ctx.respond(interaction, &v2_response(views::render_lobby_v2(&room)))
+        ctx.respond(interaction, &v2_response(views::render_lobby_v2(&room, lang)))
             .await;
         return Ok(());
     }
@@ -1079,13 +1159,18 @@ async fn handle_modal_interaction(
         let g_info = GuildService::get_user_guild(&ctx.db, &user_id).await?;
         let mems = GuildService::list_members(&ctx.db, g.id).await?;
         let wars = GuildService::list_wars(&ctx.db, Some(g.id)).await?;
+        let notice = match lang {
+            Lang::En => format!("🪙 Donated **+{} Coins** to Guild Treasury!", format_coins(amount)),
+            Lang::Id => format!("🪙 Donasi **+{} Coins** masuk ke Treasury Guild!", format_coins(amount)),
+        };
         ctx.respond(
             interaction,
             &v2_update(ecosystem_views::render_guild_v2(
                 g_info.as_ref(),
                 &mems,
                 &wars,
-                Some(&format!("🪙 Donasi **+{} Coins** masuk ke Treasury Guild!", format_coins(amount))),
+                Some(&notice),
+                lang,
             )),
         )
         .await;

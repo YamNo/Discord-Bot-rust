@@ -5,6 +5,7 @@ use crate::models::{GameId, GameOutcome, GameRewardSummary, VexoraError, VexoraR
 use crate::progression::{BattlePassService, QuestService};
 use crate::utils::formatting::{format_coins, generate_room_code, now_unix};
 use crate::utils::theme::{COLOR_BLUE, COLOR_PURPLE, v2_btn, v2_text};
+use crate::utils::{Lang, tr};
 use dashmap::DashMap;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -56,6 +57,7 @@ pub struct GameSession {
     pub finished: bool,
     pub created_at: i64,
     pub last_rewards: HashMap<String, GameRewardSummary>,
+    pub lang: Lang,
     pub state: GameState,
 }
 
@@ -317,9 +319,12 @@ pub async fn escrow_if_needed(db: &Database, user_id: &str, wager: i64, game: Ga
 
 pub fn spectator_footer_text(session: &GameSession) -> String {
     if session.spectators.is_empty() {
-        "👁️ 0 Spectator".to_string()
+        tr(session.lang, "👁️ 0 Spectators", "👁️ 0 Spectator").to_string()
     } else {
-        format!("👁️ {} Spectator menonton", session.spectators.len())
+        match session.lang {
+            Lang::En => format!("👁️ {} Spectator(s) watching", session.spectators.len()),
+            Lang::Id => format!("👁️ {} Spectator menonton", session.spectators.len()),
+        }
     }
 }
 
@@ -327,16 +332,21 @@ pub fn rematch_and_menu_buttons(session: &GameSession) -> Vec<Component> {
     let mut btns = vec![
         v2_btn(
             format!("game:replay:{}", session.game.as_str()),
-            "🔄 Main Lagi",
+            tr(session.lang, "🔄 Play Again", "🔄 Main Lagi"),
             ButtonStyle::Primary,
             false,
         ),
-        v2_btn("nav:games", "🎮 Pilih Game", ButtonStyle::Secondary, false),
+        v2_btn(
+            "nav:games",
+            tr(session.lang, "🎮 Pick Game", "🎮 Pilih Game"),
+            ButtonStyle::Secondary,
+            false,
+        ),
     ];
     if session.wager > 0 {
         btns.push(v2_btn(
             "nav:balance",
-            format!("💰 Taruhan: {}", format_coins(session.wager)),
+            format!("💰 {}: {}", tr(session.lang, "Wager", "Taruhan"), format_coins(session.wager)),
             ButtonStyle::Secondary,
             false,
         ));
@@ -374,7 +384,7 @@ pub fn multi_summary_text(session: &GameSession) -> Component {
         }
     }
     if lines.is_empty() {
-        v2_text("Pertandingan selesai.")
+        v2_text(tr(session.lang, "Match finished.", "Pertandingan selesai."))
     } else {
         v2_text(lines.join("\n"))
     }

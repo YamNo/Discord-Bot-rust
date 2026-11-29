@@ -1,8 +1,9 @@
+use crate::cache::CacheService;
 use crate::models::{
     AuditLog, EconomyTxRow, GameStat, InventoryEntry, LeaderboardCategory, LeaderboardEntry,
     Player, PlayerAchievement, ServerSettings, UserSettings, VexoraResult,
 };
-use crate::utils::now_unix;
+use crate::utils::{Lang, now_unix};
 use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
 use std::time::Duration;
 use tracing::info;
@@ -377,21 +378,73 @@ impl Database {
         theme_accent: &str,
         notifications_enabled: bool,
         trade_enabled: bool,
+        language: Option<&str>,
     ) -> VexoraResult<UserSettings> {
         let now = now_unix();
-        self.get_or_create_user_settings(user_id).await?;
+        let cur = self.get_or_create_user_settings(user_id).await?;
+        let lang_str = language
+            .map(|l| Lang::from_str(l).as_str().to_string())
+            .unwrap_or(cur.language);
         sqlx::query(
-            "UPDATE user_settings SET bio = ?, theme_accent = ?, notifications_enabled = ?, trade_enabled = ?, updated_at = ? WHERE user_id = ?",
+            "UPDATE user_settings SET bio = ?, theme_accent = ?, notifications_enabled = ?, trade_enabled = ?, language = ?, updated_at = ? WHERE user_id = ?",
         )
         .bind(bio)
         .bind(theme_accent)
         .bind(i64::from(notifications_enabled))
         .bind(i64::from(trade_enabled))
+        .bind(lang_str)
         .bind(now)
         .bind(user_id)
         .execute(&self.pool)
         .await?;
         self.get_or_create_user_settings(user_id).await
+    }
+
+    /// Reads the user's preferred bot language (defaults to English `Lang::En`).
+    pub async fn get_user_language(&self, user_id: &str) -> Lang {
+        let row: Result<Option<(String,)>, _> =
+            sqlx::query_as("SELECT language FROM user_settings WHERE user_id = ?")
+                .bind(user_id)
+                .fetch_optional(&self.pool)
+                .await;
+        match row {
+            Ok(Some((raw,))) => Lang::from_str(&raw),
+            _ => Lang::En,
+        }
+    }
+
+    /// Reads the user's preferred bot language with fast in-memory caching.
+    pub async fn get_user_language_cached(&self, cache: &CacheService, user_id: &str) -> Lang {
+        if let Some(lang) = cache.get_cached_lang(user_id) {
+            return lang;
+        }
+        let lang = self.get_user_language(user_id).await;
+        cache.set_cached_lang(user_id, lang);
+        lang
+    }
+
+    /// Persists the user's preferred bot language and updates the cache.
+    pub async fn set_user_language(
+        &self,
+        cache: &CacheService,
+        user_id: &str,
+        lang: Lang,
+    ) -> VexoraResult<()> {
+        let now = now_unix();
+        sqlx::query("INSERT OR IGNORE INTO user_settings (user_id, language, updated_at) VALUES (?, ?, ?)")
+            .bind(user_id)
+            .bind(lang.as_str())
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("UPDATE user_settings SET language = ?, updated_at = ? WHERE user_id = ?")
+            .bind(lang.as_str())
+            .bind(now)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        cache.set_cached_lang(user_id, lang);
+        Ok(())
     }
 
     pub async fn get_or_create_server_settings(

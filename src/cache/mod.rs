@@ -1,4 +1,4 @@
-use crate::utils::now_unix;
+use crate::utils::{Lang, now_unix};
 use dashmap::DashMap;
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
@@ -51,6 +51,7 @@ pub struct CacheService {
     redis: Option<ConnectionManager>,
     local_ttl: Arc<DashMap<String, (String, i64)>>,
     csrf_states: Arc<DashMap<String, i64>>,
+    user_langs: Arc<DashMap<String, Lang>>,
     pub events_tx: broadcast::Sender<RealtimeEvent>,
 }
 
@@ -95,6 +96,7 @@ impl CacheService {
             redis: redis_conn,
             local_ttl: Arc::new(DashMap::new()),
             csrf_states: Arc::new(DashMap::new()),
+            user_langs: Arc::new(DashMap::new()),
             events_tx,
         }
     }
@@ -178,6 +180,17 @@ impl CacheService {
         }
         self.local_ttl
             .insert(key, ("1".to_string(), now_unix() + 120));
+    }
+
+    pub fn get_cached_lang(&self, user_id: &str) -> Option<Lang> {
+        self.user_langs.get(user_id).map(|e| *e)
+    }
+
+    pub fn set_cached_lang(&self, user_id: &str, lang: Lang) {
+        if self.user_langs.len() > 10_000 {
+            self.user_langs.clear();
+        }
+        self.user_langs.insert(user_id.to_string(), lang);
     }
 
     /// Consumes a one-time OAuth2 CSRF state token (prevents replay/CSRF).

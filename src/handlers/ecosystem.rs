@@ -11,6 +11,7 @@ use crate::rpg::RpgService;
 use crate::tournaments::TournamentService;
 use crate::utils::formatting::format_coins;
 use crate::utils::theme::{COLOR_PURPLE, v2_container, v2_modal, v2_response, v2_text, v2_update};
+use crate::utils::{Lang, tr};
 use twilight_model::{
     application::interaction::{Interaction, message_component::MessageComponentInteractionData},
     channel::message::component::TextInputStyle,
@@ -22,6 +23,7 @@ pub async fn handle_eco_component(
     data: &MessageComponentInteractionData,
     user_id: &str,
     player: &Player,
+    lang: Lang,
 ) -> VexoraResult<bool> {
     let cid = data.custom_id.as_str();
     if !cid.starts_with("eco:") {
@@ -50,7 +52,7 @@ pub async fn handle_eco_component(
                 }
                 let _ = BattlePassService::add_exp(&ctx.db, user_id, 45).await;
             }
-            ecosystem_views::render_rpg_battle_v2(&b)
+            ecosystem_views::render_rpg_battle_v2(&b, lang)
         };
         ctx.respond(interaction, &v2_update(comps)).await;
         return Ok(true);
@@ -63,7 +65,7 @@ pub async fn handle_eco_component(
             let stats = RpgService::computed_stats(&ctx.db, &ch).await?;
             ctx.respond(
                 interaction,
-                &v2_update(ecosystem_views::render_rpg_profile_v2(&ch, &stats, None)),
+                &v2_update(ecosystem_views::render_rpg_profile_v2(&ch, &stats, None, lang)),
             )
             .await;
             return Ok(true);
@@ -81,7 +83,7 @@ pub async fn handle_eco_component(
             .await?;
             ctx.respond(
                 interaction,
-                &v2_response(ecosystem_views::render_rpg_battle_v2(&battle)),
+                &v2_response(ecosystem_views::render_rpg_battle_v2(&battle, lang)),
             )
             .await;
             return Ok(true);
@@ -98,7 +100,7 @@ pub async fn handle_eco_component(
             .await?;
             ctx.respond(
                 interaction,
-                &v2_response(ecosystem_views::render_rpg_battle_v2(&battle)),
+                &v2_response(ecosystem_views::render_rpg_battle_v2(&battle, lang)),
             )
             .await;
             return Ok(true);
@@ -116,7 +118,7 @@ pub async fn handle_eco_component(
             .await?;
             ctx.respond(
                 interaction,
-                &v2_response(ecosystem_views::render_rpg_battle_v2(&battle)),
+                &v2_response(ecosystem_views::render_rpg_battle_v2(&battle, lang)),
             )
             .await;
             return Ok(true);
@@ -127,7 +129,7 @@ pub async fn handle_eco_component(
             let inv = RpgService::get_inventory(&ctx.db, user_id).await?;
             ctx.respond(
                 interaction,
-                &v2_update(ecosystem_views::render_rpg_equipment_v2(&ch, &eq, &inv, None)),
+                &v2_update(ecosystem_views::render_rpg_equipment_v2(&ch, &eq, &inv, None, lang)),
             )
             .await;
             return Ok(true);
@@ -140,15 +142,16 @@ pub async fn handle_eco_component(
                 .unwrap_or(0);
             let notice = if rest == "equip_sel" {
                 let it = RpgService::equip_item(&ctx.db, user_id, eid).await?;
-                format!("✅ **{}** sekarang terpasang!", it.name)
+                match lang {
+                    Lang::En => format!("✅ **{}** is now equipped!", it.name),
+                    Lang::Id => format!("✅ **{}** sekarang terpasang!", it.name),
+                }
             } else {
                 let (it, cost) = RpgService::upgrade_equipment(&ctx.db, user_id, eid).await?;
-                format!(
-                    "🔨 **{}** di-upgrade ke **+{}** (-{}🪙)!",
-                    it.name,
-                    it.upgrade_level,
-                    format_coins(cost)
-                )
+                match lang {
+                    Lang::En => format!("🔨 **{}** upgraded to **+{}** (-{}🪙)!", it.name, it.upgrade_level, format_coins(cost)),
+                    Lang::Id => format!("🔨 **{}** di-upgrade ke **+{}** (-{}🪙)!", it.name, it.upgrade_level, format_coins(cost)),
+                }
             };
             let ch = RpgService::require_character(&ctx.db, user_id).await?;
             let eq = RpgService::get_equipment(&ctx.db, user_id).await?;
@@ -160,6 +163,7 @@ pub async fn handle_eco_component(
                     &eq,
                     &inv,
                     Some(&notice),
+                    lang,
                 )),
             )
             .await;
@@ -169,19 +173,20 @@ pub async fn handle_eco_component(
             let ch = RpgService::require_character(&ctx.db, user_id).await?;
             ctx.respond(
                 interaction,
-                &v2_update(ecosystem_views::render_rpg_skills_v2(&ch, None)),
+                &v2_update(ecosystem_views::render_rpg_skills_v2(&ch, None, lang)),
             )
             .await;
             return Ok(true);
         }
         if let Some(stat) = rest.strip_prefix("sp:") {
             let ch = RpgService::allocate_skill_point(&ctx.db, user_id, stat).await?;
+            let msg = match lang {
+                Lang::En => format!("⚡ Skill Point allocated to **{stat}**!"),
+                Lang::Id => format!("⚡ Skill Point dialokasikan ke **{stat}**!"),
+            };
             ctx.respond(
                 interaction,
-                &v2_update(ecosystem_views::render_rpg_skills_v2(
-                    &ch,
-                    Some(&format!("⚡ Skill Point dialokasikan ke **{stat}**!")),
-                )),
+                &v2_update(ecosystem_views::render_rpg_skills_v2(&ch, Some(&msg), lang)),
             )
             .await;
             return Ok(true);
@@ -192,21 +197,31 @@ pub async fn handle_eco_component(
     if let Some(rest) = cid.strip_prefix("eco:pet:") {
         let notice = if rest == "catch" {
             let p = PetService::catch_pet(&ctx.db, user_id).await?;
-            format!("🎉 Menangkap **{}** (`{}`)!", p.nickname, p.rarity)
+            match lang {
+                Lang::En => format!("🎉 Caught **{}** (`{}`)!", p.nickname, p.rarity),
+                Lang::Id => format!("🎉 Menangkap **{}** (`{}`)!", p.nickname, p.rarity),
+            }
         } else if rest == "feed" {
             let p = PetService::feed_pet(&ctx.db, user_id, None).await?;
             let _ = QuestService::advance(&ctx.db, user_id, "d_feed_1", 1).await;
-            format!("🍖 **{}** diberi makan (+30 EXP)!", p.nickname)
+            match lang {
+                Lang::En => format!("🍖 Fed **{}** (+30 EXP)!", p.nickname),
+                Lang::Id => format!("🍖 **{}** diberi makan (+30 EXP)!", p.nickname),
+            }
         } else if rest == "train" {
             let (p, lvl) = PetService::train_pet(&ctx.db, user_id, None).await?;
-            if lvl {
-                format!("🏋️ **{}** naik ke **Level {}**!", p.nickname, p.level)
-            } else {
-                format!("🏋️ **{}** selesai latihan (+75 EXP)!", p.nickname)
+            match (lang, lvl) {
+                (Lang::En, true) => format!("🏋️ **{}** leveled up to **Level {}**!", p.nickname, p.level),
+                (Lang::En, false) => format!("🏋️ **{}** finished training (+75 EXP)!", p.nickname),
+                (Lang::Id, true) => format!("🏋️ **{}** naik ke **Level {}**!", p.nickname, p.level),
+                (Lang::Id, false) => format!("🏋️ **{}** selesai latihan (+75 EXP)!", p.nickname),
             }
         } else if rest == "evolve" {
             let p = PetService::evolve_pet(&ctx.db, user_id, None).await?;
-            format!("✨ **{}** berevolusi ke Stage {}!", p.nickname, p.evolution_stage)
+            match lang {
+                Lang::En => format!("✨ **{}** evolved to Stage {}!", p.nickname, p.evolution_stage),
+                Lang::Id => format!("✨ **{}** berevolusi ke Stage {}!", p.nickname, p.evolution_stage),
+            }
         } else if rest == "active" {
             let pid: i64 = data
                 .values
@@ -214,10 +229,17 @@ pub async fn handle_eco_component(
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
             let p = PetService::set_active_pet(&ctx.db, user_id, pid).await?;
-            format!("⭐ **{}** kini menjadi Active Pet!", p.nickname)
+            match lang {
+                Lang::En => format!("⭐ **{}** is now your Active Pet!", p.nickname),
+                Lang::Id => format!("⭐ **{}** kini menjadi Active Pet!", p.nickname),
+            }
         } else if let Some(mode) = rest.strip_prefix("battle:") {
             let (won, log, coins, exp) = PetService::battle(&ctx.db, user_id, mode, None).await?;
-            let res = if won { "🏆 **MENANG!**" } else { "💨 **KALAH!**" };
+            let res = if won {
+                tr(lang, "🏆 **VICTORY!**", "🏆 **MENANG!**")
+            } else {
+                tr(lang, "💨 **DEFEAT!**", "💨 **KALAH!**")
+            };
             format!("{res} (+{coins}🪙, +{exp} Pet EXP)\n{log}")
         } else {
             String::new()
@@ -227,7 +249,7 @@ pub async fn handle_eco_component(
         let notice_opt = if notice.is_empty() { None } else { Some(notice.as_str()) };
         ctx.respond(
             interaction,
-            &v2_update(ecosystem_views::render_pet_profile_v2(active, &pets, notice_opt)),
+            &v2_update(ecosystem_views::render_pet_profile_v2(active, &pets, notice_opt, lang)),
         )
         .await;
         return Ok(true);
@@ -240,7 +262,7 @@ pub async fn handle_eco_component(
             let pulled = CardService::open_card_pack(&ctx.db, user_id).await?;
             let _ = QuestService::advance(&ctx.db, user_id, "w_card_5", pulled.len() as i64).await;
             pulled_items = Some(pulled);
-            "📦 Card Pack dibuka (3 Kartu)!".to_string()
+            tr(lang, "📦 Card Pack opened (3 Cards)!", "📦 Card Pack dibuka (3 Kartu)!").to_string()
         } else if let Some(g_rest) = rest.strip_prefix("gacha:") {
             let mut parts = g_rest.splitn(2, ':');
             let banner = parts.next().unwrap_or("standard");
@@ -255,7 +277,11 @@ pub async fn handle_eco_component(
             )
         } else if rest == "battle" {
             let (won, log, coins) = CardService::card_battle(&ctx.db, user_id).await?;
-            let res = if won { "🏆 **CARD BATTLE MENANG!**" } else { "💨 **KALAH!**" };
+            let res = if won {
+                tr(lang, "🏆 **CARD BATTLE VICTORY!**", "🏆 **CARD BATTLE MENANG!**")
+            } else {
+                tr(lang, "💨 **DEFEAT!**", "💨 **KALAH!**")
+            };
             format!("{res} (+{coins}🪙)\n{log}")
         } else {
             String::new()
@@ -269,6 +295,7 @@ pub async fn handle_eco_component(
                 &album,
                 pulled_items.as_deref(),
                 if notice.is_empty() { None } else { Some(notice.as_str()) },
+                lang,
             )),
         )
         .await;
@@ -279,11 +306,11 @@ pub async fn handle_eco_component(
     if cid == "eco:guild:deposit_modal" {
         let modal = v2_modal(
             "eco:modal:guild_deposit",
-            "Donasi ke Treasury Guild",
+            tr(lang, "Donate to Guild Treasury", "Donasi ke Treasury Guild"),
             vec![(
                 "amount",
-                "Jumlah Coin yang ingin didonasikan",
-                Some("Contoh: 500"),
+                tr(lang, "Coin amount to donate", "Jumlah Coin yang ingin didonasikan"),
+                Some(tr(lang, "Example: 500", "Contoh: 500")),
                 true,
                 1,
                 10,
@@ -297,13 +324,16 @@ pub async fn handle_eco_component(
         let notice = match rest {
             "upgrade" => {
                 let (g, cost) = GuildService::upgrade_guild(&ctx.db, user_id).await?;
-                Some(format!("⬆️ Guild naik ke **Level {}** (-{}🪙 Treasury)!", g.level, format_coins(cost)))
+                Some(match lang {
+                    Lang::En => format!("⬆️ Guild upgraded to **Level {}** (-{}🪙 Treasury)!", g.level, format_coins(cost)),
+                    Lang::Id => format!("⬆️ Guild naik ke **Level {}** (-{}🪙 Treasury)!", g.level, format_coins(cost)),
+                })
             }
             "leave" => Some(GuildService::leave_guild(&ctx.db, user_id).await?),
             "lb" => {
                 let lb = GuildService::leaderboard(&ctx.db).await?;
                 let txt = if lb.is_empty() {
-                    "Belum ada Guild terdaftar.".to_string()
+                    tr(lang, "No guilds registered yet.", "Belum ada Guild terdaftar.").to_string()
                 } else {
                     lb.iter()
                         .enumerate()
@@ -339,6 +369,7 @@ pub async fn handle_eco_component(
                 &mems,
                 &wars,
                 notice.as_deref(),
+                lang,
             )),
         )
         .await;
@@ -350,7 +381,10 @@ pub async fn handle_eco_component(
         let wid: i64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
         let notice = if act == "accept" {
             let w = GuildService::accept_guild_war(&ctx.db, user_id, wid).await?;
-            format!("⚔️ **Guild War #{}** telah dimulai! Seluruh member dapat klik **Serang Guild War**!", w.id)
+            match lang {
+                Lang::En => format!("⚔️ **Guild War #{}** has begun! Members can now click **Strike Guild War**!", w.id),
+                Lang::Id => format!("⚔️ **Guild War #{}** telah dimulai! Seluruh member dapat klik **Serang Guild War**!", w.id),
+            }
         } else {
             let (w, pts) = GuildService::strike_guild_war(&ctx.db, user_id, wid).await?;
             let _ = QuestService::advance(&ctx.db, user_id, "w_gw_1", 1).await;
@@ -359,7 +393,10 @@ pub async fn handle_eco_component(
                 challenger_score: w.challenger_score,
                 defender_score: w.defender_score,
             });
-            format!("⚔️ Seranganmu menyumbang **+{pts} poin**! Skor War: **{} vs {}** (Status: `{}`)", w.challenger_score, w.defender_score, w.status)
+            match lang {
+                Lang::En => format!("⚔️ Your strike earned **+{pts} pts**! War Score: **{} vs {}** (Status: `{}`)", w.challenger_score, w.defender_score, w.status),
+                Lang::Id => format!("⚔️ Seranganmu menyumbang **+{pts} poin**! Skor War: **{} vs {}** (Status: `{}`)", w.challenger_score, w.defender_score, w.status),
+            }
         };
         let g_info = GuildService::get_user_guild(&ctx.db, user_id).await?;
         let (mems, wars) = if let Some((g, _)) = &g_info {
@@ -377,6 +414,7 @@ pub async fn handle_eco_component(
                 &mems,
                 &wars,
                 Some(&notice),
+                lang,
             )),
         )
         .await;
@@ -392,11 +430,11 @@ pub async fn handle_eco_component(
             "join" => {
                 TournamentService::join_tournament(&ctx.db, tid, user_id).await?;
                 let _ = QuestService::advance(&ctx.db, user_id, "w_tourney_3", 1).await;
-                "🎟️ Berhasil bergabung ke turnamen!".to_string()
+                tr(lang, "🎟️ Successfully joined the tournament!", "🎟️ Berhasil bergabung ke turnamen!").to_string()
             }
             "leave" => {
                 TournamentService::leave_tournament(&ctx.db, tid, user_id).await?;
-                "🚪 Kamu keluar dari turnamen.".to_string()
+                tr(lang, "🚪 You left the tournament.", "🚪 Kamu keluar dari turnamen.").to_string()
             }
             "start" => {
                 let t = TournamentService::get_tournament(&ctx.db, tid).await?;
@@ -408,7 +446,7 @@ pub async fn handle_eco_component(
                     tournament_id: tid,
                     status: "active".into(),
                 });
-                "🚀 Turnamen dimulai & bracket telah dibuat!".to_string()
+                tr(lang, "🚀 Tournament started & brackets generated!", "🚀 Turnamen dimulai & bracket telah dibuat!").to_string()
             }
             "cancel" => {
                 let refunded = TournamentService::cancel_tournament(&ctx.db, tid, user_id).await?;
@@ -416,7 +454,10 @@ pub async fn handle_eco_component(
                     tournament_id: tid,
                     status: "cancelled".into(),
                 });
-                format!("❌ Turnamen dibatalkan ({refunded} peserta di-refund).")
+                match lang {
+                    Lang::En => format!("❌ Tournament cancelled ({refunded} participants refunded)."),
+                    Lang::Id => format!("❌ Turnamen dibatalkan ({refunded} peserta di-refund)."),
+                }
             }
             _ => String::new(),
         };
@@ -430,6 +471,7 @@ pub async fn handle_eco_component(
                 &players,
                 &matches,
                 Some(&notice),
+                lang,
             )),
         )
         .await;
@@ -451,7 +493,10 @@ pub async fn handle_eco_component(
                 title: mtx.item_key.clone(),
                 price: mtx.price,
             });
-            Some(format!("🛒 Berhasil membeli `{}` seharga **{}🪙**!", mtx.item_key, format_coins(mtx.price)))
+            Some(match lang {
+                Lang::En => format!("🛒 Purchased `{}` for **{}🪙**!", mtx.item_key, format_coins(mtx.price)),
+                Lang::Id => format!("🛒 Berhasil membeli `{}` seharga **{}🪙**!", mtx.item_key, format_coins(mtx.price)),
+            })
         } else {
             None
         };
@@ -465,6 +510,7 @@ pub async fn handle_eco_component(
                 &hist,
                 &updated,
                 notice.as_deref(),
+                lang,
             )),
         )
         .await;
@@ -477,10 +523,16 @@ pub async fn handle_eco_component(
             let (cnt, coins, xp, bp) = QuestService::claim_all_completed(&ctx.db, user_id).await?;
             (
                 "all",
-                Some(format!(
-                    "🎁 Berhasil klaim **{cnt} Quest** → **+{}🪙**, **+{xp} XP**, **+{bp} BP EXP**!",
-                    format_coins(coins)
-                )),
+                Some(match lang {
+                    Lang::En => format!(
+                        "🎁 Claimed **{cnt} Quest(s)** → **+{}🪙**, **+{xp} XP**, **+{bp} BP EXP**!",
+                        format_coins(coins)
+                    ),
+                    Lang::Id => format!(
+                        "🎁 Berhasil klaim **{cnt} Quest** → **+{}🪙**, **+{xp} XP**, **+{bp} BP EXP**!",
+                        format_coins(coins)
+                    ),
+                }),
             )
         } else if rest == "reroll" {
             let msg = QuestService::reroll_daily(&ctx.db, user_id).await?;
@@ -493,7 +545,7 @@ pub async fn handle_eco_component(
         let qs = QuestService::ensure_user_quests(&ctx.db, user_id).await?;
         ctx.respond(
             interaction,
-            &v2_update(ecosystem_views::render_quests_v2(&qs, filter, notice.as_deref())),
+            &v2_update(ecosystem_views::render_quests_v2(&qs, filter, notice.as_deref(), lang)),
         )
         .await;
         return Ok(true);
@@ -508,17 +560,24 @@ pub async fn handle_eco_component(
             } else {
                 format!(" + {}", extras.join(", "))
             };
-            Some(format!("🎁 Mengklaim **{cnt} tier** → **+{}🪙**{ex}!", format_coins(coins)))
+            Some(match lang {
+                Lang::En => format!("🎁 Claimed **{cnt} tier(s)** → **+{}🪙**{ex}!", format_coins(coins)),
+                Lang::Id => format!("🎁 Mengklaim **{cnt} tier** → **+{}🪙**{ex}!", format_coins(coins)),
+            })
         } else if rest == "unlock" {
             BattlePassService::unlock_premium(&ctx.db, user_id).await?;
-            Some("👑 **Premium Battle Pass Season 1 aktif!**".into())
+            Some(tr(
+                lang,
+                "👑 **Premium Battle Pass Season 1 activated!**",
+                "👑 **Premium Battle Pass Season 1 aktif!**",
+            ).into())
         } else {
             None
         };
         let bp = BattlePassService::get_or_create(&ctx.db, user_id).await?;
         ctx.respond(
             interaction,
-            &v2_update(ecosystem_views::render_battlepass_v2(&bp, notice.as_deref())),
+            &v2_update(ecosystem_views::render_battlepass_v2(&bp, notice.as_deref(), lang)),
         )
         .await;
         return Ok(true);
@@ -534,10 +593,16 @@ pub async fn handle_eco_component(
                 damage: dmg,
                 remaining_hp: ev.boss_hp,
             });
-            Some(format!(
-                "⚔️ Serangan ke **{}** → **{} DMG**! (+{tokens} {}, +{coins}🪙)",
-                ev.boss_name, dmg, ev.currency_name
-            ))
+            Some(match lang {
+                Lang::En => format!(
+                    "⚔️ Attacked **{}** → **{} DMG**! (+{tokens} {}, +{coins}🪙)",
+                    ev.boss_name, dmg, ev.currency_name
+                ),
+                Lang::Id => format!(
+                    "⚔️ Serangan ke **{}** → **{} DMG**! (+{tokens} {}, +{coins}🪙)",
+                    ev.boss_name, dmg, ev.currency_name
+                ),
+            })
         } else if rest == "shop_sel" {
             let item_id = data.values.first().map(String::as_str).unwrap_or("");
             Some(EventService::buy_event_item(&ctx.db, user_id, item_id).await?)
@@ -560,6 +625,7 @@ pub async fn handle_eco_component(
                 part.as_ref(),
                 &lb,
                 notice.as_deref(),
+                lang,
             )),
         )
         .await;
@@ -577,18 +643,28 @@ pub async fn handle_eco_component(
         .fetch_all(&ctx.db.pool)
         .await?;
         let lb = PrestigeService::leaderboard(&ctx.db).await?;
+        let msg = match lang {
+            Lang::En => format!(
+                "🔱 **PRESTIGE SUCCESS!** Ascended to **Prestige {}** • Title: `{}` • +{}🪙!",
+                hist_new.prestige_level,
+                hist_new.title_unlocked,
+                format_coins(hist_new.bonus_coins)
+            ),
+            Lang::Id => format!(
+                "🔱 **PRESTIGE BERHASIL!** Naik ke **Prestige {}** • Title: `{}` • +{}🪙!",
+                hist_new.prestige_level,
+                hist_new.title_unlocked,
+                format_coins(hist_new.bonus_coins)
+            ),
+        };
         ctx.respond(
             interaction,
             &v2_update(ecosystem_views::render_prestige_v2(
                 &updated,
                 &hist,
                 &lb,
-                Some(&format!(
-                    "🔱 **PRESTIGE BERHASIL!** Naik ke **Prestige {}** • Title: `{}` • +{}🪙!",
-                    hist_new.prestige_level,
-                    hist_new.title_unlocked,
-                    format_coins(hist_new.bonus_coins)
-                )),
+                Some(&msg),
+                lang,
             )),
         )
         .await;
@@ -600,34 +676,38 @@ pub async fn handle_eco_component(
         "eco:nav:rpg" => match RpgService::get_character(&ctx.db, user_id).await? {
             Some(ch) => {
                 let stats = RpgService::computed_stats(&ctx.db, &ch).await?;
-                ecosystem_views::render_rpg_profile_v2(&ch, &stats, None)
+                ecosystem_views::render_rpg_profile_v2(&ch, &stats, None, lang)
             }
             None => vec![v2_container(
                 COLOR_PURPLE,
-                vec![v2_text("## ⚔️ VEXORA RPG Adventure\nKamu belum punya karakter RPG! Jalankan `/rpg create name:<Nama> class:<Class>` untuk memulai petualanganmu.")],
+                vec![v2_text(tr(
+                    lang,
+                    "## ⚔️ VEXORA RPG Adventure\nYou don't have an RPG character yet! Run `/rpg create name:<Name> class:<Class>` to begin your adventure.",
+                    "## ⚔️ VEXORA RPG Adventure\nKamu belum punya karakter RPG! Jalankan `/rpg create name:<Nama> class:<Class>` untuk memulai petualanganmu.",
+                ))],
             )],
         },
         "eco:nav:pets" => {
             let pets = PetService::list_pets(&ctx.db, user_id).await?;
-            ecosystem_views::render_pet_profile_v2(pets.first(), &pets, None)
+            ecosystem_views::render_pet_profile_v2(pets.first(), &pets, None, lang)
         }
         "eco:nav:cards" => {
             let cards = CardService::list_cards(&ctx.db, user_id).await?;
             let album = CardService::album_stats(&ctx.db, user_id).await?;
-            ecosystem_views::render_cards_v2(&cards, &album, None, None)
+            ecosystem_views::render_cards_v2(&cards, &album, None, None, lang)
         }
         "eco:nav:quests" => {
             let qs = QuestService::ensure_user_quests(&ctx.db, user_id).await?;
-            ecosystem_views::render_quests_v2(&qs, "all", None)
+            ecosystem_views::render_quests_v2(&qs, "all", None, lang)
         }
         "eco:nav:bp" => {
             let bp = BattlePassService::get_or_create(&ctx.db, user_id).await?;
-            ecosystem_views::render_battlepass_v2(&bp, None)
+            ecosystem_views::render_battlepass_v2(&bp, None, lang)
         }
         "eco:nav:market" => {
             let listings = MarketplaceService::browse(&ctx.db, None, None).await?;
             let hist = MarketplaceService::market_history(&ctx.db, None).await?;
-            ecosystem_views::render_marketplace_v2(&listings, &hist, player, None)
+            ecosystem_views::render_marketplace_v2(&listings, &hist, player, None, lang)
         }
         "eco:nav:guild" => {
             let g_info = GuildService::get_user_guild(&ctx.db, user_id).await?;
@@ -639,7 +719,7 @@ pub async fn handle_eco_component(
             } else {
                 (vec![], vec![])
             };
-            ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &wars, None)
+            ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &wars, None, lang)
         }
         "eco:nav:event" => {
             let ev = EventService::get_active_event(&ctx.db).await?;
@@ -651,7 +731,7 @@ pub async fn handle_eco_component(
             } else {
                 (None, vec![])
             };
-            ecosystem_views::render_event_v2(ev.as_ref(), part.as_ref(), &lb, None)
+            ecosystem_views::render_event_v2(ev.as_ref(), part.as_ref(), &lb, None, lang)
         }
         _ => return Ok(false),
     };
