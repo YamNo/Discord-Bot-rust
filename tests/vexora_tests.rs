@@ -16,7 +16,7 @@ use vexora_bot::games::{
     render_session,
     session::{GameManager, GameState, PlayerInfo},
 };
-use vexora_bot::guilds::GuildService;
+use vexora_bot::guilds::{GuildRole, GuildService};
 use vexora_bot::leveling::LevelingService;
 use vexora_bot::marketplace::MarketplaceService;
 use vexora_bot::models::{
@@ -65,6 +65,7 @@ async fn test_all_11_commands_registered_and_valid() {
         "event",
         "achievement",
         "prestige",
+        "reminder",
     ];
     assert_eq!(cmds.len(), expected.len());
     for name in expected {
@@ -193,6 +194,7 @@ async fn test_all_21_games_launch_and_render_valid_components_v2() {
                 name: "Alice".into(),
             },
             wager,
+            None,
         )
         .await
         .unwrap_or_else(|e| panic!("Failed launching {:?}: {e}", game));
@@ -223,6 +225,7 @@ async fn test_interactive_gameplay_flows() {
             name: "Alice".into(),
         },
         0,
+        None,
     )
     .await
     .unwrap();
@@ -254,6 +257,7 @@ async fn test_interactive_gameplay_flows() {
             PlayerInfo { user_id: "u2".into(), name: "Bob".into() },
         ],
         0,
+        None,
     )
     .await
     .unwrap();
@@ -280,6 +284,7 @@ async fn test_interactive_gameplay_flows() {
         GameId::Werewolf,
         vec![PlayerInfo { user_id: "u1".into(), name: "Alice".into() }],
         0,
+        None,
     )
     .await
     .unwrap();
@@ -301,6 +306,7 @@ async fn test_interactive_gameplay_flows() {
         GameId::Hangman,
         PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
         0,
+        None,
     )
     .await
     .unwrap();
@@ -393,6 +399,7 @@ async fn test_remaining_games_casino_arcade_and_social_flows() {
         GameId::Minesweeper,
         PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
         100,
+        None,
     )
     .await
     .unwrap();
@@ -417,6 +424,7 @@ async fn test_remaining_games_casino_arcade_and_social_flows() {
         GameId::Blackjack,
         PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
         100,
+        None,
     )
     .await
     .unwrap();
@@ -436,6 +444,7 @@ async fn test_remaining_games_casino_arcade_and_social_flows() {
         GameId::Fishing,
         PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
         0,
+        None,
     )
     .await
     .unwrap();
@@ -451,7 +460,8 @@ async fn test_remaining_games_casino_arcade_and_social_flows() {
             &gm,
             GameId::Fishing,
             PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
-            0
+            0,
+            None,
         )
         .await,
         Err(VexoraError::CooldownActive { .. })
@@ -463,6 +473,7 @@ async fn test_remaining_games_casino_arcade_and_social_flows() {
         GameId::Mining,
         PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
         0,
+        None,
     )
     .await
     .unwrap();
@@ -480,6 +491,7 @@ async fn test_remaining_games_casino_arcade_and_social_flows() {
         GameId::NumberGuess,
         PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
         0,
+        None,
     )
     .await
     .unwrap();
@@ -506,6 +518,7 @@ async fn test_remaining_games_casino_arcade_and_social_flows() {
         GameId::ReactionTest,
         PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
         0,
+        None,
     )
     .await
     .unwrap();
@@ -527,6 +540,7 @@ async fn test_remaining_games_casino_arcade_and_social_flows() {
             PlayerInfo { user_id: "u2".into(), name: "Bob".into() },
         ],
         0,
+        None,
     )
     .await
     .unwrap();
@@ -546,6 +560,7 @@ async fn test_remaining_games_casino_arcade_and_social_flows() {
             PlayerInfo { user_id: "u2".into(), name: "Bob".into() },
         ],
         0,
+        None,
     )
     .await
     .unwrap();
@@ -564,6 +579,7 @@ async fn test_remaining_games_casino_arcade_and_social_flows() {
         GameId::Bingo,
         PlayerInfo { user_id: "u1".into(), name: "Alice".into() },
         0,
+        None,
     )
     .await
     .unwrap();
@@ -586,6 +602,7 @@ async fn test_remaining_games_casino_arcade_and_social_flows() {
         GameId::Mafia,
         vec![PlayerInfo { user_id: "u1".into(), name: "Alice".into() }],
         0,
+        None,
     )
     .await
     .unwrap();
@@ -786,6 +803,224 @@ async fn test_guild_leave_and_tournament_cancel_refund() {
     assert_eq!(refunds, 2);
     assert_eq!(db.get_player("g1").await.unwrap().wallet, g1_before);
     assert_eq!(db.get_player("g2").await.unwrap().wallet, g2_before);
+}
+
+#[tokio::test]
+async fn test_guild_admin_kick_role_announce_permissions() {
+    let db = setup_test_db().await;
+    for (id, name) in [("a1", "Master"), ("a2", "Officer"), ("a3", "Member")] {
+        db.ensure_player(id, id, name, None).await.unwrap();
+        EconomyService::credit_coins(&db, id, 2_000, "seed", None)
+            .await
+            .unwrap();
+    }
+    GuildService::create_guild(&db, "a1", "Admin Guild", "ADM")
+        .await
+        .unwrap();
+    GuildService::join_guild(&db, "a2", "ADM").await.unwrap();
+    GuildService::join_guild(&db, "a3", "ADM").await.unwrap();
+
+    // A plain member cannot kick anyone or set roles.
+    assert!(matches!(
+        GuildService::kick_member(&db, "a3", "a2").await,
+        Err(VexoraError::UnauthorizedAction)
+    ));
+    assert!(matches!(
+        GuildService::set_member_role(&db, "a2", "a3", GuildRole::Officer).await,
+        Err(VexoraError::UnauthorizedAction)
+    ));
+
+    // Master promotes a2 to officer, who can then kick a3.
+    GuildService::set_member_role(&db, "a1", "a2", GuildRole::Officer)
+        .await
+        .unwrap();
+    let (_, a2_mem) = GuildService::require_user_guild(&db, "a2").await.unwrap();
+    assert_eq!(a2_mem.role, "officer");
+    GuildService::kick_member(&db, "a2", "a3").await.unwrap();
+    assert!(GuildService::get_user_guild(&db, "a3").await.unwrap().is_none());
+
+    // Officer may not promote; only Co-Leader can and never to master.
+    assert!(matches!(
+        GuildService::set_member_role(&db, "a2", "a2", GuildRole::CoLeader).await,
+        Err(VexoraError::UnauthorizedAction)
+    ));
+
+    let g = GuildService::set_announcement(&db, "a2", "Raid malam ini!")
+        .await
+        .unwrap();
+    assert_eq!(g.announcement.as_deref(), Some("Raid malam ini!"));
+    assert!(matches!(
+        GuildService::set_announcement(&db, "a3", "nope").await,
+        Err(VexoraError::NotFound(_)) | Err(VexoraError::UnauthorizedAction)
+    ));
+}
+
+#[tokio::test]
+async fn test_card_pvp_duel_flow_and_idempotency() {
+    let db = setup_test_db().await;
+    db.ensure_player("d1", "challenger", "Challenger", None)
+        .await
+        .unwrap();
+    db.ensure_player("d2", "opponent", "Opponent", None)
+        .await
+        .unwrap();
+
+    for (user, card) in [("d1", "c_recruit"), ("d2", "u_blade")] {
+        let def = vexora_bot::cards::CARD_CATALOG
+            .iter()
+            .find(|c| c.id == card)
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO user_cards (user_id, card_id, series, name, rarity, attack, defense, ability, level, copies, acquired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)",
+        )
+        .bind(user)
+        .bind(def.id)
+        .bind(def.series)
+        .bind(def.name)
+        .bind(def.rarity.as_str())
+        .bind(def.attack)
+        .bind(def.defense)
+        .bind(def.ability)
+        .bind(now_unix())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+
+    assert!(matches!(
+        CardService::create_duel(&db, "d1", "d1", "c_recruit").await,
+        Err(VexoraError::Validation(_))
+    ));
+    let duel = CardService::create_duel(&db, "d1", "d2", "c_recruit")
+        .await
+        .unwrap();
+    assert!(matches!(
+        CardService::create_duel(&db, "d1", "d2", "c_recruit").await,
+        Err(VexoraError::Validation(_))
+    ));
+    assert!(matches!(
+        CardService::accept_duel(&db, "d1", duel.id, "c_recruit").await,
+        Err(VexoraError::UnauthorizedAction)
+    ));
+
+    let d2_before = db.get_player("d2").await.unwrap().wallet;
+    let settled = CardService::accept_duel(&db, "d2", duel.id, "u_blade")
+        .await
+        .unwrap();
+    assert_eq!(settled.status, "completed");
+    assert!(settled.winner_id.is_some());
+    // Second accept must not pay out twice.
+    assert!(CardService::accept_duel(&db, "d2", duel.id, "u_blade").await.is_err());
+    let d2_after = db.get_player("d2").await.unwrap().wallet;
+    assert!(d2_after >= d2_before);
+
+    // Declined duel cannot be accepted afterwards.
+    let duel2 = CardService::create_duel(&db, "d1", "d2", "c_recruit")
+        .await
+        .unwrap();
+    CardService::decline_duel(&db, "d2", duel2.id).await.unwrap();
+    assert!(CardService::accept_duel(&db, "d2", duel2.id, "u_blade").await.is_err());
+}
+
+#[tokio::test]
+async fn test_tournament_report_requires_opponent_confirmation() {
+    let db = setup_test_db().await;
+    for id in ["t1", "t2"] {
+        db.ensure_player(id, id, id, None).await.unwrap();
+        EconomyService::credit_coins(&db, id, 2_000, "seed", None)
+            .await
+            .unwrap();
+    }
+    let t = TournamentService::create_tournament(
+        &db, "t1", "Confirm Cup", GameId::TicTacToe, "single_elim", 4, 0, 500, "Rules",
+    )
+    .await
+    .unwrap();
+    TournamentService::join_tournament(&db, t.id, "t1").await.unwrap();
+    TournamentService::join_tournament(&db, t.id, "t2").await.unwrap();
+    let matches = TournamentService::start_tournament(&db, t.id).await.unwrap();
+    let m = matches
+        .iter()
+        .find(|m| m.player1_id.is_some() && m.player2_id.is_some())
+        .unwrap()
+        .clone();
+    let p1 = m.player1_id.clone().unwrap();
+    let p2 = m.player2_id.clone().unwrap();
+
+    // Reporting alone must not change standings or complete the match.
+    TournamentService::submit_match_report(&db, m.id, &p1, &p1, "3-1")
+        .await
+        .unwrap();
+    let after_report = TournamentService::get_match(&db, m.id).await.unwrap();
+    assert_eq!(after_report.status, "ready");
+    assert_eq!(after_report.report_status, "pending");
+    let players = TournamentService::list_players(&db, t.id).await.unwrap();
+    assert_eq!(players.iter().map(|p| p.points).sum::<i64>(), 0);
+
+    // Reporter cannot confirm their own report.
+    assert!(matches!(
+        TournamentService::confirm_match_report(&db, m.id, &p1).await,
+        Err(VexoraError::UnauthorizedAction)
+    ));
+
+    TournamentService::confirm_match_report(&db, m.id, &p2)
+        .await
+        .unwrap();
+    let done = TournamentService::get_match(&db, m.id).await.unwrap();
+    assert_eq!(done.status, "completed");
+    assert_eq!(done.winner_id.as_deref(), Some(p1.as_str()));
+
+    // Second confirmation is rejected (idempotent guard).
+    assert!(TournamentService::confirm_match_report(&db, m.id, &p2).await.is_err());
+}
+
+#[tokio::test]
+async fn test_server_multipliers_and_reminder_outbox() {
+    let db = setup_test_db().await;
+    db.ensure_player("m1", "multi", "Multi", None).await.unwrap();
+
+    // Default (no guild) multipliers.
+    assert_eq!(db.server_reward_multipliers(None).await, (1.0, 1.0));
+    assert_eq!(db.server_reward_multipliers(Some("unknown")).await, (1.0, 1.0));
+
+    db.update_server_settings("guild1", true, None, true, 2.0, 1.5, 500)
+        .await
+        .unwrap();
+    assert_eq!(db.server_reward_multipliers(Some("guild1")).await, (2.0, 1.5));
+
+    // Outbox dedupe, claiming, and sent transitions.
+    assert!(
+        db.enqueue_notification("m1", Some("guild1"), "daily", "dm", "daily:m1:2026-01-01", "hi")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !db.enqueue_notification("m1", Some("guild1"), "daily", "dm", "daily:m1:2026-01-01", "hi")
+            .await
+            .unwrap()
+    );
+    let claimed = db.claim_due_notifications(10).await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    db.mark_notification_sent(claimed[0].id).await.unwrap();
+    assert!(db.claim_due_notifications(10).await.unwrap().is_empty());
+
+    // Reminder preferences default and update.
+    let prefs = db.get_or_create_reminder_prefs("m1").await.unwrap();
+    assert_eq!(prefs.dm_enabled, 0);
+    let prefs = db
+        .update_reminder_prefs("m1", Some(true), Some(false), None, None)
+        .await
+        .unwrap();
+    assert_eq!(prefs.dm_enabled, 1);
+    assert_eq!(prefs.notify_daily, 0);
+
+    // Server reminder channel setting.
+    let settings = db
+        .set_server_reminder_channel("guild1", true, Some("123"))
+        .await
+        .unwrap();
+    assert_eq!(settings.reminder_enabled, 1);
+    assert_eq!(settings.reminder_channel_id.as_deref(), Some("123"));
 }
 
 #[tokio::test]
@@ -1130,6 +1365,7 @@ async fn test_no_duplicate_custom_ids_across_all_views_and_games() {
             g,
             PlayerInfo { user_id: "v1".into(), name: "Tester".into() },
             0,
+            None,
         )
         .await
         .unwrap();

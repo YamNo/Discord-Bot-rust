@@ -77,7 +77,44 @@ Tujuan: menjadikan server Discord komunitas gaming **semakin hidup** lewat mini 
 - `/event` — Event Boss + Event Shop musiman.
 - `/prestige` — Reset level menjaga aset permanen (items, achievements, dll).
 
-### 3.10 Backend API (`src/backend/`)
+### 3.10 Guild Administration (`/guild kick|role|announce`)
+- `/guild kick user:@x` — keluarkan anggota (minimal **Officer**; target harus role lebih rendah, tidak bisa diri sendiri).
+- `/guild role user:@x role:<member|officer|co_leader>` — ubah role (minimal **Co-Leader**; tidak bisa mengubah Master, tidak bisa memberi role setara/lebih tinggi).
+- `/guild announce text:<...>` — pasang pengumuman guild (minimal **Officer**, maks 280 karakter).
+- Semua aksi divalidasi di `GuildService` (`src/guilds/mod.rs`), bukan di handler, sehingga konsisten untuk command maupun tombol.
+
+### 3.11 Notifikasi Sambutan & Level-Up (`src/notifications/`)
+- Event `GuildMemberAdd` mengirim pesan sambutan ke `server_settings.welcome_channel_id` bila `welcome_enabled = 1`; akun bot diabaikan.
+- Kenaikan level dari `record_game_result` memicu pengumuman ke channel yang sama bila `level_up_notify = 1`.
+- Hanya dikirim **sekali per sesi game per level** (`GameSession.rewarded_levels`) dan tidak pernah menggagalkan reward.
+- Gateway memakai intent **`GUILDS | GUILD_MEMBERS`**. `GUILD_MEMBERS` adalah *privileged intent* dan **wajib diaktifkan** di Discord Developer Portal → Bot → Server Members Intent, jika tidak bot gagal start.
+
+### 3.12 Card PvP Duel (`/card duel|duels`)
+- `/card duel user:@x card_id:<id>` membuat tantangan tersimpan di tabel `card_duels` (berlaku 10 menit, satu duel pending per pasangan).
+- Penerima menerima duel lewat `/card duels` atau tombol Accept/Decline; Accept memakai kartu terkuat penerima.
+- Power = `attack + defense + level*5` dengan variasi ±10%; pemenang mendapat coin (120/100) dan progres quest `w_card_5`.
+- Penyelesaian dijaga idempoten (`UPDATE ... WHERE status='pending'`), jadi klik ganda tidak menggandakan hadiah.
+- `card_battle` PvE lama tetap tidak berubah.
+
+### 3.13 Konfirmasi Hasil Turnamen (`/tournament report|confirm|dispute|resolve`)
+- `report match:<id> winner:@x [score:]` hanya mencatat laporan (`report_status='pending'`) dan **tidak** mengubah klasemen/bracket.
+- `confirm match:<id>` oleh **peserta lain** (bukan pelapor) memfinalisasi match tepat sekali, memperbarui poin/eliminasi, membuat ronde berikutnya, dan membayar juara bila turnamen selesai.
+- `dispute match:<id>` menandai sengketa; `resolve match:<id> winner:@x` hanya untuk kreator turnamen/`ADMIN`.
+- Semua finalisasi memakai guard transaksi agar klik ganda/konkuren tidak membayar juara dua kali.
+
+### 3.14 Server Reward Multipliers
+- `server_settings.xp_multiplier` dan `economy_multiplier` kini dipakai saat settlement **mini-game saja** (`settle_solo`/`settle_multiplayer`).
+- Guild ID sesi diambil dari interaction (`GameSession.guild_id`); pemakaian di DM memakai multiplier `1.0`.
+- Nilai diklem `0.1–5.0` untuk mencegah data rusak merusak ekonomi. Jalur RPG, pets, turnamen, dan progression **tidak** terdampak.
+
+### 3.15 Opt-in Reminders (`/reminder`, `src/systems/reminders.rs`)
+- Pengguna: `/reminder on [daily] [quests] [events]`, `/reminder off`, `/reminder status`, `/reminder test` (DM).
+- Admin: `/reminder channel #ch` (butuh **Manage Server**) mengaktifkan pengumuman server.
+- Worker berjalan tiap 15 menit: mengantrekan pengingat ke `notification_outbox` dengan `dedupe_key` harian, lalu mengirim DM (maks 1 per 6 jam per user, menghormati `user_settings.notifications_enabled`) atau ke channel server.
+- Pengiriman idempoten: baris diklaim dengan status `sending` sebelum dikirim, retry dengan backoff (1m/5m/30m), lalu `failed` setelah 5 percobaan. Kegagalan pengiriman tidak memengaruhi reward/aksi utama.
+- API dashboard: `GET/PUT /api/me/reminders`, dan `PUT /api/servers/{guild_id}/config` menerima `reminder_enabled` + `reminder_channel_id`.
+
+### 3.16 Backend API (`src/backend/`)
 - Berjalan di `API_ADDR` (default `0.0.0.0:3001`).
 - Endpoint utama:
   - `GET /api/health` — health check.
@@ -91,7 +128,7 @@ Tujuan: menjadikan server Discord komunitas gaming **semakin hidup** lewat mini 
 - **Rate limiting** (IP & user) via Tower middleware.
 - **Admin telemetry** untuk user ID yang didaftarkan di `ADMIN_USER_IDS`.
 
-### 3.11 Web Dashboard (`frontend/`)
+### 3.17 Web Dashboard (`frontend/`)
 - Halaman publik (tanpa login): `/`, `/explore`, `/games`, `/leaderboard`, `/features`.
 - Dashboard login (`/dashboard`), 16 tab: Overview, My Profile, My Economy, My Inventory, My Characters, My Pets, My Cards, My Guild, My Tournament, Quests & Pass, Achievements, Marketplace, Prestige, Transactions, Settings, Server Mgmt, Admin Panel.
 - **i18n bawaan:** default `en`, switch `id` (`/id/*`).
@@ -165,6 +202,65 @@ Lihat `frontend/README.md` dan `.env.example`. Variabel penting:
 - `SESSION_SECRET` (≥ 32 karakter random).
 - `FRONTEND_URL`, `CORS_ORIGINS`, `API_ADDR`.
 - `BOT_STATUS`, `RUST_LOG`, `ADMIN_USER_IDS`.
+- Bot membutuhkan **Server Members Intent** aktif (dipakai welcome notification) — klik di Discord Developer Portal, bukan lewat `.env`.
+
+---
+
+## 6.1 Deployment & Update VPS
+
+> Arsitektur produksi: **binary Rust + SQLite** di VPS; **dashboard Next.js** terpisah (Vercel/Netlify). Build **jangan** dijalankan di VPS 1 GB RAM.
+
+### Build (PC / CI)
+```bash
+# target musl agar binary portabel di semua distro Linux
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-musl
+# hasil: target/x86_64-unknown-linux-musl/release/vexora-bot
+```
+
+### Backup database (WAJIB sebelum update)
+```bash
+# opsi aman (hot backup SQLite)
+sqlite3 vexora_bot.db ".backup 'vexora_bot-backup-$(date +%F).db'"
+# opsi cold backup: hentikan service dulu, lalu copy .db, .db-wal, .db-shm
+sudo systemctl stop vexora-bot
+cp vexora_bot.db vexora_bot.db.bak
+```
+
+### Upload & restart
+```bash
+scp target/x86_64-unknown-linux-musl/release/vexora-bot user@vps:/opt/vexora/vexora-bot.new
+ssh user@vps '
+  set -e
+  cd /opt/vexora
+  mv vexora-bot vexora-bot.prev
+  mv vexora-bot.new vexora-bot
+  chmod +x vexora-bot
+  sudo systemctl restart vexora-bot
+  sudo journalctl -u vexora-bot -n 50 --no-pager
+'
+```
+- Migrasi `migrations/*.sql` (termasuk `0004_pvp_duels_tournament_confirm_reminders.sql`) berjalan **otomatis** saat startup lewat `Database::connect_and_migrate` — tidak ada langkah migrate manual.
+- Jangan menimpa `.env` produksi dengan `.env` lokal; hanya ubah variabel yang memang perlu.
+
+### Frontend (bila di-host sendiri)
+```bash
+git pull
+cd frontend && pnpm install && pnpm run build
+# restart proses (pm2/systemd) atau cukup push ke Vercel bila memakai git deploy
+```
+
+### Rollback
+```bash
+cd /opt/vexora
+mv vexora-bot vexora-bot.broken
+mv vexora-bot.prev vexora-bot
+sudo systemctl restart vexora-bot
+# bila migrasi baru bermasalah, restore DB hasil backup di atas
+```
+
+### Catatan intent baru
+Setelah update yang memuat welcome notification, pastikan **Server Members Intent** aktif. Jika belum, bot akan gagal start dengan error intent disallowed — aktifkan di portal lalu restart.
 
 ---
 

@@ -117,6 +117,24 @@
 
 ---
 
+## 5.1 Halaman Terkait Fitur Baru
+
+| Halaman | Elemen baru | Perilaku |
+|---|---|---|
+| `/dashboard/settings` | Kartu **Reminders** | Toggle DM + daily/quests/events, tombol **Send test**. Sumber: `GET/PUT /api/me/reminders`. |
+| `/server` | Panel **Notifications & Multipliers** | Isi `welcome_enabled`, `welcome_channel_id`, `level_up_notify`, `xp_multiplier`, `economy_multiplier`, `reminder_enabled`, `reminder_channel_id`. Sumber: `PUT /api/servers/{guild_id}/config`. |
+| `/dashboard/guild` | Aksi admin | Tombol/aksi **Kick**, **Change role**, **Announce** hanya aktif jika peran user memenuhi RBAC (Officer/Co-Leader). |
+| `/dashboard/tournament` | Status match | Badge `pending`/`confirmed`/`disputed`; tombol **Confirm**/**Dispute** hanya untuk peserta terkait, **Resolve** hanya untuk kreator. |
+| `/dashboard/cards` | Duel PvP | Daftar duel masuk/keluar dengan tombol **Accept**/**Decline** dan riwayat pemenang. |
+
+**Aturan UX:**
+- Aksi yang butuh konfirmasi (kick, resolve sengketa) memakai modal konfirmasi, bukan langsung eksekusi.
+- Tampilkan state `pending confirmation` pada match dengan jelas agar tidak dianggap selesai.
+- Multiplier tampil sebagai `1.0x–5.0x` dengan helper text bahwa hanya reward mini-game yang terdampak.
+- Semua toast sukses/gagal memakai `<Toast>`; error permission menampilkan pesan spesifik ("Butuh Manage Server" / "Butuh role Co-Leader").
+
+---
+
 ## 6. Komponen Inti
 
 | Komponen | Lokasi penggunaan | Props utama |

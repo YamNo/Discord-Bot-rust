@@ -131,6 +131,21 @@ pub async fn handle_event(ctx: Arc<BotContext>, event: Event) -> anyhow::Result<
             let interaction = boxed.0;
             handle_interaction(ctx, interaction).await;
         }
+        Event::MemberAdd(add) => {
+            if add.member.user.bot {
+                return Ok(());
+            }
+            let user_id = add.member.user.id.to_string();
+            let display_name = crate::commands::user_display_name(&add.member.user);
+            crate::notifications::notify_welcome(
+                &ctx.db,
+                Arc::clone(&ctx.http),
+                add.guild_id,
+                &user_id,
+                &display_name,
+            )
+            .await;
+        }
         _ => {}
     }
     Ok(())
@@ -267,6 +282,52 @@ fn smart_v2_reply(interaction: &Interaction, comps: Vec<Component>) -> Interacti
     } else {
         // Legacy Embed message (e.g., /help) cannot be edited into V2 directly, send new V2 card.
         v2_response(comps)
+    }
+}
+
+/// Notifies guild channels about level-ups once per session, without blocking the interaction ACK.
+async fn spawn_level_up_notifications(
+    ctx: &Arc<BotContext>,
+    arc: &Arc<tokio::sync::Mutex<crate::games::session::GameSession>>,
+) {
+    let pending: Vec<(String, String, i64, String)> = {
+        let mut guard = arc.lock().await;
+        let Some(guild_id) = guard.guild_id.clone() else {
+            return;
+        };
+        if !guard.finished {
+            return;
+        }
+        let mut pending = Vec::new();
+        let rewards: Vec<(String, Option<i64>)> = guard
+            .last_rewards
+            .iter()
+            .map(|(user_id, summary)| (user_id.clone(), summary.leveled_up_to))
+            .collect();
+        for (user_id, level_opt) in rewards {
+            let Some(level) = level_opt else {
+                continue;
+            };
+            let key = format!("{user_id}:{level}");
+            if !guard.rewarded_levels.insert(key) {
+                continue;
+            }
+            let name = guard.player_name(&user_id);
+            pending.push((user_id, name, level, guild_id.clone()));
+        }
+        pending
+    };
+
+    for (user_id, display_name, level, guild_id) in pending {
+        let Some(gid) = guild_id.parse::<u64>().ok().map(Id::new) else {
+            continue;
+        };
+        let db = ctx.db.clone();
+        let http = Arc::clone(&ctx.http);
+        tokio::spawn(async move {
+            crate::notifications::notify_level_up(&db, http, gid, &user_id, &display_name, level)
+                .await;
+        });
     }
 }
 
@@ -416,6 +477,7 @@ async fn handle_component_interaction(
                 name: display_name,
             },
             0,
+            interaction.guild_id.map(|g| g.get().to_string()),
         )
         .await?;
         let arc = ctx.games.get_session(&sid)?;
@@ -437,6 +499,7 @@ async fn handle_component_interaction(
                 name: display_name,
             },
             0,
+            interaction.guild_id.map(|g| g.get().to_string()),
         )
         .await?;
         let arc = ctx.games.get_session(&sid)?;
@@ -466,6 +529,7 @@ async fn handle_component_interaction(
 
         match dispatch {
             DispatchResult::UpdateBoard(comps) => {
+                spawn_level_up_notifications(&ctx, &arc).await;
                 ctx.respond(interaction, &v2_update(comps)).await;
             }
             DispatchResult::Ephemeral(resp) => {
@@ -840,7 +904,15 @@ async fn handle_component_interaction(
                         name: mine.display_name,
                     },
                 ];
-                let sid = launch_multiplayer_game(&ctx.db, &ctx.games, game, players, 0).await?;
+                let sid = launch_multiplayer_game(
+                    &ctx.db,
+                    &ctx.games,
+                    game,
+                    players,
+                    0,
+                    interaction.guild_id.map(|g| g.get().to_string()),
+                )
+                .await?;
                 let arc = ctx.games.get_session(&sid)?;
                 let mut guard = arc.lock().await;
                 guard.lang = lang;
@@ -952,8 +1024,15 @@ async fn handle_component_interaction(
                         name: p.display_name.clone(),
                     })
                     .collect();
-                let sid = launch_multiplayer_game(&ctx.db, &ctx.games, room.game, players, room.wager)
-                    .await?;
+                let sid = launch_multiplayer_game(
+                    &ctx.db,
+                    &ctx.games,
+                    room.game,
+                    players,
+                    room.wager,
+                    interaction.guild_id.map(|g| g.get().to_string()),
+                )
+                .await?;
                 let _ = ctx.multiplayer.mark_in_game(code);
                 let arc = ctx.games.get_session(&sid)?;
                 let mut guard = arc.lock().await;
@@ -1009,8 +1088,15 @@ async fn handle_component_interaction(
                 name: invite.target_name.clone(),
             },
         ];
-        let sid = launch_multiplayer_game(&ctx.db, &ctx.games, invite.game, players, invite.wager)
-            .await?;
+        let sid = launch_multiplayer_game(
+            &ctx.db,
+            &ctx.games,
+            invite.game,
+            players,
+            invite.wager,
+            interaction.guild_id.map(|g| g.get().to_string()),
+        )
+        .await?;
         let arc = ctx.games.get_session(&sid)?;
         let mut guard = arc.lock().await;
         guard.lang = lang;

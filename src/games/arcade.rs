@@ -8,7 +8,7 @@ use crate::utils::theme::{
 };
 use rand::RngExt;
 use rand::seq::SliceRandom;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use twilight_model::channel::message::component::{ButtonStyle, Component};
 
@@ -129,6 +129,8 @@ pub fn create_bingo(id: String, players: Vec<PlayerInfo>, wager: i64) -> GameSes
         finished: false,
         created_at: now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::Bingo(state),
     }
@@ -343,6 +345,8 @@ pub fn create_number_guess(id: String, p1: PlayerInfo, max_range: i64) -> GameSe
         finished: false,
         created_at: now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::NumberGuess(NumberGuessState::new(max_range)),
     }
@@ -511,6 +515,8 @@ pub fn create_reaction(id: String, p1: PlayerInfo) -> GameSession {
         finished: false,
         created_at: now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::ReactionTest(ReactionState {
             phase: ReactionPhase::Ready,
@@ -683,6 +689,8 @@ pub async fn create_fishing(db: &Database, id: String, p1: PlayerInfo) -> Vexora
         finished: false,
         created_at: now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::Fishing(FishingState {
             spot: None,
@@ -831,6 +839,8 @@ pub async fn create_mining(db: &Database, id: String, p1: PlayerInfo) -> VexoraR
         finished: false,
         created_at: now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::Mining(MiningState {
             vein: None,

@@ -302,6 +302,55 @@ pub async fn handle_eco_component(
         return Ok(true);
     }
 
+    // Card PvP Duel Actions
+    if let Some(rest) = cid.strip_prefix("eco:cardduel:") {
+        let mut parts = rest.splitn(2, ':');
+        let act = parts.next().unwrap_or("");
+        let duel_id: i64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let notice = match act {
+            "accept" => {
+                let duel = CardService::get_duel(&ctx.db, duel_id).await?;
+                if duel.opponent_id != user_id {
+                    return Err(VexoraError::UnauthorizedAction);
+                }
+                let cards = CardService::list_cards(&ctx.db, user_id).await?;
+                let auto_card = cards
+                    .iter()
+                    .max_by_key(|c| c.attack + c.defense + c.level * 5)
+                    .map(|c| c.card_id.clone())
+                    .ok_or_else(|| {
+                        VexoraError::Validation(
+                            "Kamu butuh minimal 1 kartu untuk menerima duel!".into(),
+                        )
+                    })?;
+                let settled = CardService::accept_duel(&ctx.db, user_id, duel_id, &auto_card).await?;
+                let won = settled.winner_id.as_deref() == Some(user_id);
+                match (lang, won) {
+                    (Lang::En, true) => format!("🏆 **DUEL WON!** `{}` vs `{}` (Your PWR {} vs {})", auto_card, settled.challenger_card_id, settled.opponent_power.unwrap_or(0), settled.challenger_power.unwrap_or(0)),
+                    (Lang::En, false) => format!("💨 **DUEL LOST!** `{}` vs `{}` (Your PWR {} vs {})", auto_card, settled.challenger_card_id, settled.opponent_power.unwrap_or(0), settled.challenger_power.unwrap_or(0)),
+                    (Lang::Id, true) => format!("🏆 **DUEL MENANG!** `{}` vs `{}` (PWR kamu {} vs {})", auto_card, settled.challenger_card_id, settled.opponent_power.unwrap_or(0), settled.challenger_power.unwrap_or(0)),
+                    (Lang::Id, false) => format!("💨 **DUEL KALAH!** `{}` vs `{}` (PWR kamu {} vs {})", auto_card, settled.challenger_card_id, settled.opponent_power.unwrap_or(0), settled.challenger_power.unwrap_or(0)),
+                }
+            }
+            "decline" => {
+                CardService::decline_duel(&ctx.db, user_id, duel_id).await?;
+                tr(lang, "❌ Duel declined.", "❌ Duel ditolak.").to_string()
+            }
+            _ => String::new(),
+        };
+        let duels = CardService::list_duels_for(&ctx.db, user_id).await?;
+        ctx.respond(
+            interaction,
+            &v2_update(ecosystem_views::render_card_duels_v2(
+                &duels,
+                if notice.is_empty() { None } else { Some(&notice) },
+                lang,
+            )),
+        )
+        .await;
+        return Ok(true);
+    }
+
     // Guild & Guild War Actions
     if cid == "eco:guild:deposit_modal" {
         let modal = v2_modal(

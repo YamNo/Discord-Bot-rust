@@ -58,6 +58,8 @@ pub struct GameSession {
     pub created_at: i64,
     pub last_rewards: HashMap<String, GameRewardSummary>,
     pub lang: Lang,
+    pub guild_id: Option<String>,
+    pub rewarded_levels: HashSet<String>,
     pub state: GameState,
 }
 
@@ -147,13 +149,17 @@ pub async fn settle_solo(
         coins_delta
     };
 
+    let (xp_mult, economy_mult) = db.server_reward_multipliers(session.guild_id.as_deref()).await;
+    let scaled_coins = ((final_coins as f64) * economy_mult).round().max(0.0) as i64;
+    let scaled_xp = ((xp as f64) * xp_mult).round().max(0.0) as i64;
+
     let summary = LevelingService::record_game_result(
         db,
         &session.owner_id,
         session.game,
         outcome,
-        final_coins,
-        xp,
+        scaled_coins,
+        scaled_xp,
         score,
     )
     .await?;
@@ -233,6 +239,7 @@ pub async fn settle_multiplayer(
 
     let (base_c, base_x) = session.game.base_rewards();
     let total_pot = session.wager.saturating_mul(session.players.len() as i64);
+    let (xp_mult, economy_mult) = db.server_reward_multipliers(session.guild_id.as_deref()).await;
     let mut results = HashMap::new();
 
     for p in &session.players {
@@ -267,14 +274,16 @@ pub async fn settle_multiplayer(
             GameOutcome::Loss => (base_x / 3).max(10),
         };
         let sc = scores.get(&p.user_id).copied().unwrap_or(0);
+        let scaled_coins = ((coins as f64) * economy_mult).round().max(0.0) as i64;
+        let scaled_xp = ((xp as f64) * xp_mult).round().max(0.0) as i64;
 
         let sum = LevelingService::record_game_result(
             db,
             &p.user_id,
             session.game,
             outcome,
-            coins,
-            xp,
+            scaled_coins,
+            scaled_xp,
             sc,
         )
         .await?;

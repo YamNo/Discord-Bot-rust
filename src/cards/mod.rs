@@ -1,6 +1,6 @@
 use crate::database::Database;
 use crate::economy::EconomyService;
-use crate::models::{GachaHistoryRow, Rarity, UserCard, VexoraError, VexoraResult};
+use crate::models::{CardDuel, GachaHistoryRow, Rarity, UserCard, VexoraError, VexoraResult};
 use crate::utils::now_unix;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
@@ -465,6 +465,209 @@ impl CardService {
 
         tx.commit().await?;
         Ok(def.name.to_string())
+    }
+
+    /// Creates a pending PvP card duel; expires automatically after `DUEL_TTL_SECS`.
+    pub async fn create_duel(
+        db: &Database,
+        challenger_id: &str,
+        opponent_id: &str,
+        card_id: &str,
+    ) -> VexoraResult<CardDuel> {
+        if challenger_id == opponent_id {
+            return Err(VexoraError::Validation(
+                "Tidak bisa menantang dirimu sendiri.".into(),
+            ));
+        }
+        if !CARD_CATALOG.iter().any(|c| c.id == card_id) {
+            return Err(VexoraError::NotFound("ID kartu tidak valid.".into()));
+        }
+        sqlx::query_as::<_, UserCard>(
+            "SELECT * FROM user_cards WHERE user_id = ? AND card_id = ? AND copies > 0",
+        )
+        .bind(challenger_id)
+        .bind(card_id)
+        .fetch_optional(&db.pool)
+        .await?
+        .ok_or_else(|| VexoraError::Validation("Kamu tidak memiliki kartu ini.".into()))?;
+
+        let pending: Option<(i64,)> = sqlx::query_as(
+            "SELECT id FROM card_duels WHERE status = 'pending' AND ((challenger_id = ? AND opponent_id = ?) OR (challenger_id = ? AND opponent_id = ?)) LIMIT 1",
+        )
+        .bind(challenger_id)
+        .bind(opponent_id)
+        .bind(opponent_id)
+        .bind(challenger_id)
+        .fetch_optional(&db.pool)
+        .await?;
+        if pending.is_some() {
+            return Err(VexoraError::Validation(
+                "Sudah ada duel pending dengan pemain ini.".into(),
+            ));
+        }
+
+        let now = now_unix();
+        let res = sqlx::query(
+            "INSERT INTO card_duels (challenger_id, opponent_id, challenger_card_id, status, created_at, expires_at) VALUES (?, ?, ?, 'pending', ?, ?)",
+        )
+        .bind(challenger_id)
+        .bind(opponent_id)
+        .bind(card_id)
+        .bind(now)
+        .bind(now + Self::DUEL_TTL_SECS)
+        .execute(&db.pool)
+        .await?;
+
+        Self::get_duel(db, res.last_insert_rowid()).await
+    }
+
+    pub const DUEL_TTL_SECS: i64 = 600;
+
+    pub async fn get_duel(db: &Database, duel_id: i64) -> VexoraResult<CardDuel> {
+        sqlx::query_as::<_, CardDuel>("SELECT * FROM card_duels WHERE id = ?")
+            .bind(duel_id)
+            .fetch_optional(&db.pool)
+            .await?
+            .ok_or_else(|| VexoraError::NotFound("Duel kartu tidak ditemukan.".into()))
+    }
+
+    pub async fn list_duels_for(
+        db: &Database,
+        user_id: &str,
+    ) -> VexoraResult<Vec<CardDuel>> {
+        let rows = sqlx::query_as::<_, CardDuel>(
+            "SELECT * FROM card_duels WHERE (challenger_id = ? OR opponent_id = ?) ORDER BY created_at DESC LIMIT 20",
+        )
+        .bind(user_id)
+        .bind(user_id)
+        .fetch_all(&db.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    fn card_power(card: &UserCard) -> i64 {
+        card.attack + card.defense + card.level * 5
+    }
+
+    /// Accepts a pending duel with the opponent's chosen card and settles the result once.
+    pub async fn accept_duel(
+        db: &Database,
+        opponent_id: &str,
+        duel_id: i64,
+        card_id: &str,
+    ) -> VexoraResult<CardDuel> {
+        let now = now_unix();
+        let mut tx = db.pool.begin().await?;
+        let duel = sqlx::query_as::<_, CardDuel>("SELECT * FROM card_duels WHERE id = ?")
+            .bind(duel_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| VexoraError::NotFound("Duel kartu tidak ditemukan.".into()))?;
+
+        if duel.opponent_id != opponent_id {
+            return Err(VexoraError::UnauthorizedAction);
+        }
+        if duel.status != "pending" {
+            return Err(VexoraError::Validation(format!(
+                "Duel ini sudah berstatus `{}`.",
+                duel.status
+            )));
+        }
+        if duel.expires_at <= now {
+            sqlx::query("UPDATE card_duels SET status = 'expired', resolved_at = ? WHERE id = ? AND status = 'pending'")
+                .bind(now)
+                .bind(duel_id)
+                .execute(&mut *tx)
+                .await?;
+            return Err(VexoraError::Validation(
+                "Tantangan duel sudah kedaluwarsa.".into(),
+            ));
+        }
+
+        let challenger_card = sqlx::query_as::<_, UserCard>(
+            "SELECT * FROM user_cards WHERE user_id = ? AND card_id = ? AND copies > 0",
+        )
+        .bind(&duel.challenger_id)
+        .bind(&duel.challenger_card_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| VexoraError::NotFound("Kartu penantang sudah tidak tersedia.".into()))?;
+        let opponent_card = sqlx::query_as::<_, UserCard>(
+            "SELECT * FROM user_cards WHERE user_id = ? AND card_id = ? AND copies > 0",
+        )
+        .bind(opponent_id)
+        .bind(card_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| VexoraError::NotFound("Kamu tidak memiliki kartu ini.".into()))?;
+
+        let (challenger_power, opponent_power) = {
+            let mut rng = rand::rng();
+            let challenger_roll: i64 = rng.random_range(90..=110);
+            let opponent_roll: i64 = rng.random_range(90..=110);
+            (
+                Self::card_power(&challenger_card) * challenger_roll / 100,
+                Self::card_power(&opponent_card) * opponent_roll / 100,
+            )
+        };
+        let winner_id = if challenger_power >= opponent_power {
+            duel.challenger_id.clone()
+        } else {
+            opponent_id.to_string()
+        };
+
+        let res = sqlx::query(
+            r#"
+            UPDATE card_duels
+            SET opponent_card_id = ?, challenger_power = ?, opponent_power = ?,
+                winner_id = ?, status = 'completed', resolved_at = ?
+            WHERE id = ? AND status = 'pending'
+            "#,
+        )
+        .bind(card_id)
+        .bind(challenger_power)
+        .bind(opponent_power)
+        .bind(&winner_id)
+        .bind(now)
+        .bind(duel_id)
+        .execute(&mut *tx)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(VexoraError::Validation(
+                "Duel ini sudah diselesaikan pemain lain.".into(),
+            ));
+        }
+        tx.commit().await?;
+
+        // Rewards stay outside `record_game_result` (not a GameId) and outside server multipliers.
+        let reward = if winner_id == duel.challenger_id { 120 } else { 100 };
+        EconomyService::credit_coins(db, &winner_id, reward, "card_duel", Some(&format!("duel:{duel_id}")))
+            .await?;
+        let _ = crate::progression::QuestService::advance(db, &winner_id, "w_card_5", 1).await;
+
+        Self::get_duel(db, duel_id).await
+    }
+
+    pub async fn decline_duel(
+        db: &Database,
+        opponent_id: &str,
+        duel_id: i64,
+    ) -> VexoraResult<CardDuel> {
+        let duel = Self::get_duel(db, duel_id).await?;
+        if duel.opponent_id != opponent_id {
+            return Err(VexoraError::UnauthorizedAction);
+        }
+        let res = sqlx::query(
+            "UPDATE card_duels SET status = 'declined', resolved_at = ? WHERE id = ? AND status = 'pending'",
+        )
+        .bind(now_unix())
+        .bind(duel_id)
+        .execute(&db.pool)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(VexoraError::Validation("Duel ini sudah tidak pending.".into()));
+        }
+        Self::get_duel(db, duel_id).await
     }
 
     pub async fn card_battle(db: &Database, user_id: &str) -> VexoraResult<(bool, String, i64)> {

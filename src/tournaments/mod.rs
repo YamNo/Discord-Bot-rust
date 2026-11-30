@@ -284,7 +284,163 @@ impl TournamentService {
         Self::list_matches(db, tournament_id).await
     }
 
+    /// Participant reports a result; standings stay untouched until the opponent confirms.
+    pub async fn submit_match_report(
+        db: &Database,
+        match_id: i64,
+        reporter_id: &str,
+        winner_id: &str,
+        score_text: &str,
+    ) -> VexoraResult<TournamentMatch> {
+        let m = sqlx::query_as::<_, TournamentMatch>(
+            "SELECT * FROM tournament_matches WHERE id = ?",
+        )
+        .bind(match_id)
+        .fetch_optional(&db.pool)
+        .await?
+        .ok_or_else(|| VexoraError::NotFound("Match tidak ditemukan.".into()))?;
+
+        if m.status == "completed" {
+            return Err(VexoraError::Validation("Hasil match ini sudah dicatat.".into()));
+        }
+        if m.player1_id.as_deref() != Some(reporter_id)
+            && m.player2_id.as_deref() != Some(reporter_id)
+        {
+            return Err(VexoraError::UnauthorizedAction);
+        }
+        if m.player1_id.as_deref() != Some(winner_id) && m.player2_id.as_deref() != Some(winner_id) {
+            return Err(VexoraError::Validation("Pemenang bukan peserta di match ini.".into()));
+        }
+        let res = sqlx::query(
+            r#"
+            UPDATE tournament_matches
+            SET report_status = 'pending', reported_by = ?, reported_winner_id = ?,
+                reported_score = ?, reported_at = ?
+            WHERE id = ? AND status != 'completed'
+            "#,
+        )
+        .bind(reporter_id)
+        .bind(winner_id)
+        .bind(score_text)
+        .bind(now_unix())
+        .bind(match_id)
+        .execute(&db.pool)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(VexoraError::Validation("Hasil match ini sudah dicatat.".into()));
+        }
+        Self::get_match(db, match_id).await
+    }
+
+    pub async fn get_match(db: &Database, match_id: i64) -> VexoraResult<TournamentMatch> {
+        sqlx::query_as::<_, TournamentMatch>("SELECT * FROM tournament_matches WHERE id = ?")
+            .bind(match_id)
+            .fetch_optional(&db.pool)
+            .await?
+            .ok_or_else(|| VexoraError::NotFound("Match tidak ditemukan.".into()))
+    }
+
+    /// Opponent confirms a pending report, then the match advances exactly once.
+    pub async fn confirm_match_report(
+        db: &Database,
+        match_id: i64,
+        confirmer_id: &str,
+    ) -> VexoraResult<Tournament> {
+        let m = Self::get_match(db, match_id).await?;
+        if m.status == "completed" {
+            return Err(VexoraError::Validation("Hasil match ini sudah dicatat.".into()));
+        }
+        if m.report_status != "pending" {
+            return Err(VexoraError::Validation(
+                "Tidak ada laporan hasil yang menunggu konfirmasi.".into(),
+            ));
+        }
+        let reporter = m.reported_by.as_deref().unwrap_or_default();
+        let is_participant = m.player1_id.as_deref() == Some(confirmer_id)
+            || m.player2_id.as_deref() == Some(confirmer_id);
+        if !is_participant || reporter == confirmer_id {
+            return Err(VexoraError::UnauthorizedAction);
+        }
+        let winner_id = m
+            .reported_winner_id
+            .clone()
+            .ok_or_else(|| VexoraError::Validation("Laporan pemenang tidak valid.".into()))?;
+        let score_text = m.reported_score.clone().unwrap_or_default();
+
+        let claimed = sqlx::query(
+            "UPDATE tournament_matches SET report_status = 'confirmed' WHERE id = ? AND report_status = 'pending'",
+        )
+        .bind(match_id)
+        .execute(&db.pool)
+        .await?;
+        if claimed.rows_affected() == 0 {
+            return Err(VexoraError::Validation(
+                "Laporan sudah dikonfirmasi pemain lain.".into(),
+            ));
+        }
+
+        Self::finalize_match_result(db, match_id, &winner_id, &score_text).await
+    }
+
+    pub async fn dispute_match_report(
+        db: &Database,
+        match_id: i64,
+        confirmer_id: &str,
+    ) -> VexoraResult<TournamentMatch> {
+        let m = Self::get_match(db, match_id).await?;
+        if m.report_status != "pending" {
+            return Err(VexoraError::Validation(
+                "Tidak ada laporan hasil yang bisa disanggah.".into(),
+            ));
+        }
+        let is_participant = m.player1_id.as_deref() == Some(confirmer_id)
+            || m.player2_id.as_deref() == Some(confirmer_id);
+        if !is_participant || m.reported_by.as_deref() == Some(confirmer_id) {
+            return Err(VexoraError::UnauthorizedAction);
+        }
+        sqlx::query("UPDATE tournament_matches SET report_status = 'disputed' WHERE id = ?")
+            .bind(match_id)
+            .execute(&db.pool)
+            .await?;
+        Self::get_match(db, match_id).await
+    }
+
+    /// Tournament creator (or ADMIN) resolves a disputed match by forcing the winner.
+    pub async fn resolve_dispute(
+        db: &Database,
+        match_id: i64,
+        actor_id: &str,
+        winner_id: &str,
+    ) -> VexoraResult<Tournament> {
+        let m = Self::get_match(db, match_id).await?;
+        let t = Self::get_tournament(db, m.tournament_id).await?;
+        if t.creator_id != actor_id && actor_id != "ADMIN" {
+            return Err(VexoraError::UnauthorizedAction);
+        }
+        if m.status == "completed" {
+            return Err(VexoraError::Validation("Hasil match ini sudah dicatat.".into()));
+        }
+        if m.player1_id.as_deref() != Some(winner_id) && m.player2_id.as_deref() != Some(winner_id) {
+            return Err(VexoraError::Validation("Pemenang bukan peserta di match ini.".into()));
+        }
+        sqlx::query("UPDATE tournament_matches SET report_status = 'confirmed' WHERE id = ?")
+            .bind(match_id)
+            .execute(&db.pool)
+            .await?;
+        Self::finalize_match_result(db, match_id, winner_id, "resolved by tournament creator").await
+    }
+
+    /// Kept for backward compatibility: directly finalizes a match without confirmation.
     pub async fn report_match_result(
+        db: &Database,
+        match_id: i64,
+        winner_id: &str,
+        score_text: &str,
+    ) -> VexoraResult<Tournament> {
+        Self::finalize_match_result(db, match_id, winner_id, score_text).await
+    }
+
+    async fn finalize_match_result(
         db: &Database,
         match_id: i64,
         winner_id: &str,

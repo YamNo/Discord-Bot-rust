@@ -342,6 +342,22 @@ pub struct UserCard {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct CardDuel {
+    pub id: i64,
+    pub challenger_id: String,
+    pub opponent_id: String,
+    pub challenger_card_id: String,
+    pub opponent_card_id: Option<String>,
+    pub status: String,
+    pub winner_id: Option<String>,
+    pub challenger_power: Option<i64>,
+    pub opponent_power: Option<i64>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub resolved_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow)]
 pub struct GachaHistoryRow {
     pub id: i64,
     pub user_id: String,
@@ -445,6 +461,11 @@ pub struct TournamentMatch {
     pub score_text: Option<String>,
     pub status: String,
     pub scheduled_at: i64,
+    pub report_status: String,
+    pub reported_by: Option<String>,
+    pub reported_winner_id: Option<String>,
+    pub reported_score: Option<String>,
+    pub reported_at: Option<i64>,
 }
 
 // ============================================================================
@@ -580,7 +601,36 @@ pub struct ServerSettings {
     pub market_tax_bps: i64,
     pub disabled_commands_json: String,
     pub admin_role_ids_json: String,
+    pub reminder_enabled: i64,
+    pub reminder_channel_id: Option<String>,
     pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct ReminderPref {
+    pub user_id: String,
+    pub dm_enabled: i64,
+    pub notify_daily: i64,
+    pub notify_quests: i64,
+    pub notify_events: i64,
+    pub last_dm_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct OutboxEntry {
+    pub id: i64,
+    pub user_id: String,
+    pub guild_id: Option<String>,
+    pub kind: String,
+    pub destination: String,
+    pub dedupe_key: String,
+    pub payload: String,
+    pub status: String,
+    pub attempts: i64,
+    pub next_attempt_at: i64,
+    pub created_at: i64,
+    pub sent_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow)]

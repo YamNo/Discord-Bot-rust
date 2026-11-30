@@ -364,6 +364,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/me/prestige", get(routes::me_prestige))
         .route("/api/me/prestige/confirm", post(routes::me_prestige_confirm))
         .route("/api/me/settings", get(routes::me_get_settings).put(routes::me_update_settings))
+        .route("/api/me/reminders", get(routes::me_get_reminders).put(routes::me_update_reminders))
         // Marketplace Trading
         .route("/api/market/create", post(routes::market_create))
         .route("/api/market/buy", post(routes::market_buy))

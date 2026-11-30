@@ -7,7 +7,7 @@ use crate::utils::theme::{
 };
 use rand::RngExt;
 use rand::seq::SliceRandom;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use twilight_model::channel::message::component::{ButtonStyle, Component};
 
 use super::session::{
@@ -83,6 +83,8 @@ pub fn create_rps(id: String, p1: PlayerInfo, p2: Option<PlayerInfo>, wager: i64
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::Rps(RpsState {
             picks: HashMap::new(),
@@ -367,6 +369,8 @@ pub async fn create_blackjack(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::Blackjack(st),
     };
@@ -642,6 +646,8 @@ pub async fn create_slots(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::SlotMachine(SlotsState {
             reels,
@@ -726,6 +732,8 @@ pub fn create_coinflip(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::CoinFlip(CoinFlipState {
             vs_ai,
@@ -915,6 +923,8 @@ pub fn create_dice(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::DiceRoll(DiceState {
             vs_ai,

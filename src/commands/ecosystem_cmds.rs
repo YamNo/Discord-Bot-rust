@@ -142,6 +142,25 @@ pub fn build_ecosystem_commands() -> Vec<Command> {
                 SubCommandBuilder::new("bracket", "Lihat bracket, jadwal match & status turnamen")
                     .option(IntegerBuilder::new("id", "ID Turnamen (kosong = terbaru)").min_value(1)),
             )
+            .option(
+                SubCommandBuilder::new("report", "Laporkan hasil match (menunggu konfirmasi lawan)")
+                    .option(IntegerBuilder::new("match", "ID Match").required(true).min_value(1))
+                    .option(UserBuilder::new("winner", "Pemenang match").required(true))
+                    .option(StringBuilder::new("score", "Skor pertandingan (opsional)").max_length(64)),
+            )
+            .option(
+                SubCommandBuilder::new("confirm", "Konfirmasi hasil match yang dilaporkan lawan")
+                    .option(IntegerBuilder::new("match", "ID Match").required(true).min_value(1)),
+            )
+            .option(
+                SubCommandBuilder::new("dispute", "Sanggah hasil match yang dilaporkan lawan")
+                    .option(IntegerBuilder::new("match", "ID Match").required(true).min_value(1)),
+            )
+            .option(
+                SubCommandBuilder::new("resolve", "Selesaikan sengketa match (kreator turnamen/admin)")
+                    .option(IntegerBuilder::new("match", "ID Match").required(true).min_value(1))
+                    .option(UserBuilder::new("winner", "Pemenang resmi match").required(true)),
+            )
             .option(SubCommandBuilder::new("leaderboard", "Papan peringkat juara turnamen"))
             .build(),
 
@@ -161,6 +180,31 @@ pub fn build_ecosystem_commands() -> Vec<Command> {
             )
             .option(SubCommandBuilder::new("profile", "Lihat profil Guild, Treasury & War"))
             .option(SubCommandBuilder::new("members", "Lihat daftar anggota & kontribusi Guild"))
+            .option(
+                SubCommandBuilder::new("kick", "Keluarkan anggota Guild (minimal Officer)")
+                    .option(UserBuilder::new("user", "Anggota yang ingin dikeluarkan").required(true)),
+            )
+            .option(
+                SubCommandBuilder::new("role", "Ubah role anggota Guild (minimal Co-Leader)")
+                    .option(UserBuilder::new("user", "Anggota target").required(true))
+                    .option(
+                        StringBuilder::new("role", "Role baru untuk anggota")
+                            .required(true)
+                            .choices([
+                                ("Member", "member"),
+                                ("Officer", "officer"),
+                                ("Co-Leader", "co_leader"),
+                            ]),
+                    ),
+            )
+            .option(
+                SubCommandBuilder::new("announce", "Pasang pengumuman Guild (minimal Officer)")
+                    .option(
+                        StringBuilder::new("text", "Isi pengumuman Guild")
+                            .required(true)
+                            .max_length(280),
+                    ),
+            )
             .option(SubCommandBuilder::new("upgrade", "Upgrade level Guild menggunakan Treasury"))
             .option(
                 SubCommandBuilder::new("war", "Tantang Guild lain dalam Guild War!")
@@ -191,6 +235,12 @@ pub fn build_ecosystem_commands() -> Vec<Command> {
                     .option(UserBuilder::new("user", "Penerima kartu").required(true))
                     .option(StringBuilder::new("card_id", "ID Kartu").required(true)),
             )
+            .option(
+                SubCommandBuilder::new("duel", "Tantang pemain lain ke duel kartu PvP")
+                    .option(UserBuilder::new("user", "Pemain yang ditantang").required(true))
+                    .option(StringBuilder::new("card_id", "ID kartu milikmu (contoh: u_blade)").required(true)),
+            )
+            .option(SubCommandBuilder::new("duels", "Lihat tantangan duel masuk & keluar"))
             .option(SubCommandBuilder::new("album", "Lihat progres & bonus koleksi Card Album"))
             .build(),
 
@@ -529,6 +579,65 @@ pub async fn handle_ecosystem_command(
                 let matches = TournamentService::list_matches(db, tid).await?;
                 v2_response(ecosystem_views::render_tournament_v2(&t, &players, &matches, None, lang))
             }
+            "report" => {
+                let mid = sub_int(opts, "match").unwrap_or(0);
+                let winner = sub_user_id(opts, "winner").unwrap_or_default();
+                let score = sub_str(opts, "score").unwrap_or("");
+                let m = TournamentService::submit_match_report(db, mid, actor_id, &winner, score).await?;
+                let t = TournamentService::get_tournament(db, m.tournament_id).await?;
+                let players = TournamentService::list_players(db, t.id).await?;
+                let matches = TournamentService::list_matches(db, t.id).await?;
+                let msg = match lang {
+                    Lang::En => format!(
+                        "📝 Report for match **#{}** submitted. Waiting for the opponent to confirm.",
+                        mid
+                    ),
+                    Lang::Id => format!(
+                        "📝 Laporan match **#{}** dikirim. Menunggu konfirmasi lawan.",
+                        mid
+                    ),
+                };
+                v2_response(ecosystem_views::render_tournament_v2(&t, &players, &matches, Some(&msg), lang))
+            }
+            "confirm" => {
+                let mid = sub_int(opts, "match").unwrap_or(0);
+                let t = TournamentService::confirm_match_report(db, mid, actor_id).await?;
+                let players = TournamentService::list_players(db, t.id).await?;
+                let matches = TournamentService::list_matches(db, t.id).await?;
+                let msg = match lang {
+                    Lang::En => format!("✅ Match **#{mid}** confirmed and advanced."),
+                    Lang::Id => format!("✅ Match **#{mid}** dikonfirmasi dan bracket diperbarui."),
+                };
+                v2_response(ecosystem_views::render_tournament_v2(&t, &players, &matches, Some(&msg), lang))
+            }
+            "dispute" => {
+                let mid = sub_int(opts, "match").unwrap_or(0);
+                let m = TournamentService::dispute_match_report(db, mid, actor_id).await?;
+                let t = TournamentService::get_tournament(db, m.tournament_id).await?;
+                let players = TournamentService::list_players(db, t.id).await?;
+                let matches = TournamentService::list_matches(db, t.id).await?;
+                let msg = match lang {
+                    Lang::En => format!(
+                        "⚠️ Match **#{mid}** disputed. The tournament creator can resolve it."
+                    ),
+                    Lang::Id => format!(
+                        "⚠️ Match **#{mid}** disanggah. Kreator turnamen dapat menyelesaikannya."
+                    ),
+                };
+                v2_response(ecosystem_views::render_tournament_v2(&t, &players, &matches, Some(&msg), lang))
+            }
+            "resolve" => {
+                let mid = sub_int(opts, "match").unwrap_or(0);
+                let winner = sub_user_id(opts, "winner").unwrap_or_default();
+                let t = TournamentService::resolve_dispute(db, mid, actor_id, &winner).await?;
+                let players = TournamentService::list_players(db, t.id).await?;
+                let matches = TournamentService::list_matches(db, t.id).await?;
+                let msg = match lang {
+                    Lang::En => format!("⚖️ Match **#{mid}** resolved by the tournament creator."),
+                    Lang::Id => format!("⚖️ Match **#{mid}** diselesaikan oleh kreator turnamen."),
+                };
+                v2_response(ecosystem_views::render_tournament_v2(&t, &players, &matches, Some(&msg), lang))
+            }
             "leaderboard" => {
                 let lb = TournamentService::leaderboard(db).await?;
                 v2_response(ecosystem_views::render_tournament_lb_v2(&lb, lang))
@@ -592,6 +701,66 @@ pub async fn handle_ecosystem_command(
                     (vec![], vec![])
                 };
                 v2_response(ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &wars, None, lang))
+            }
+            "kick" => {
+                let target = sub_user_id(opts, "user").unwrap_or_default();
+                GuildService::kick_member(db, actor_id, &target).await?;
+                let msg = match lang {
+                    Lang::En => format!("👢 <@{target}> has been removed from the Guild."),
+                    Lang::Id => format!("👢 <@{target}> telah dikeluarkan dari Guild."),
+                };
+                let g_info = GuildService::get_user_guild(db, actor_id).await?;
+                let (mems, wars) = if let Some((g, _)) = &g_info {
+                    (
+                        GuildService::list_members(db, g.id).await?,
+                        GuildService::list_wars(db, Some(g.id)).await?,
+                    )
+                } else {
+                    (vec![], vec![])
+                };
+                v2_response(ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &wars, Some(&msg), lang))
+            }
+            "role" => {
+                let target = sub_user_id(opts, "user").unwrap_or_default();
+                let role = GuildRole::from_str(sub_str(opts, "role").unwrap_or("member"));
+                GuildService::set_member_role(db, actor_id, &target, role).await?;
+                let msg = match lang {
+                    Lang::En => format!("🛡️ <@{target}> is now **{}**.", role.label()),
+                    Lang::Id => format!("🛡️ <@{target}> sekarang menjadi **{}**.", role.label()),
+                };
+                let g_info = GuildService::get_user_guild(db, actor_id).await?;
+                let (mems, wars) = if let Some((g, _)) = &g_info {
+                    (
+                        GuildService::list_members(db, g.id).await?,
+                        GuildService::list_wars(db, Some(g.id)).await?,
+                    )
+                } else {
+                    (vec![], vec![])
+                };
+                v2_response(ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &wars, Some(&msg), lang))
+            }
+            "announce" => {
+                let text = sub_str(opts, "text").unwrap_or("").trim();
+                if text.is_empty() {
+                    return Err(VexoraError::Validation(
+                        tr(lang, "Announcement cannot be empty.", "Pengumuman tidak boleh kosong.").into(),
+                    ));
+                }
+                let g = GuildService::set_announcement(db, actor_id, text).await?;
+                let msg = match lang {
+                    Lang::En => format!("📢 Guild announcement updated: **{}**", g.announcement.unwrap_or_default()),
+                    Lang::Id => format!("📢 Pengumuman Guild diperbarui: **{}**", g.announcement.unwrap_or_default()),
+                };
+                let g_info = GuildService::get_user_guild(db, actor_id).await?;
+                let (mems, wars) = if let Some((g, _)) = &g_info {
+                    (
+                        GuildService::list_members(db, g.id).await?,
+                        GuildService::list_wars(db, Some(g.id)).await?,
+                    )
+                } else {
+                    (vec![], vec![])
+                };
+                v2_response(ecosystem_views::render_guild_v2(g_info.as_ref(), &mems, &wars, Some(&msg), lang))
             }
             "upgrade" => {
                 let (g, cost) = GuildService::upgrade_guild(db, actor_id).await?;
@@ -681,6 +850,50 @@ pub async fn handle_ecosystem_command(
                     Lang::Id => format!("🤝 Berhasil mengirim 1 salinan **{cname}** ke <@{to_uid}>!"),
                 };
                 v2_response(ecosystem_views::render_cards_v2(&cards, &album, None, Some(&msg), lang))
+            }
+            "duel" => {
+                let opp = sub_user_id(opts, "user").unwrap_or_default();
+                let cid = sub_str(opts, "card_id").unwrap_or("");
+                db.ensure_player(&opp, &opp, &opp, None).await?;
+                let duel = CardService::create_duel(db, actor_id, &opp, cid).await?;
+                let cards = CardService::list_cards(db, actor_id).await?;
+                let album = CardService::album_stats(db, actor_id).await?;
+                let msg = match lang {
+                    Lang::En => format!(
+                        "⚔️ Card duel **#{}** sent to <@{opp}>! They must accept it within 10 minutes.",
+                        duel.id
+                    ),
+                    Lang::Id => format!(
+                        "⚔️ Duel kartu **#{}** dikirim ke <@{opp}>! Tantangan berlaku 10 menit.",
+                        duel.id
+                    ),
+                };
+                v2_response(ecosystem_views::render_cards_v2(&cards, &album, None, Some(&msg), lang))
+            }
+            "duels" => {
+                let duels = CardService::list_duels_for(db, actor_id).await?;
+                let body = if duels.is_empty() {
+                    tr(lang, "No card duels recorded yet.", "Belum ada duel kartu.").to_string()
+                } else {
+                    duels
+                        .iter()
+                        .map(|d| {
+                            format!(
+                                "`#{}` <@{}> vs <@{}> — `{}`{}",
+                                d.id,
+                                d.challenger_id,
+                                d.opponent_id,
+                                d.status,
+                                d.winner_id
+                                    .as_deref()
+                                    .map(|w| format!(" • 🏆 <@{w}>"))
+                                    .unwrap_or_default()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                v2_response(ecosystem_views::render_card_duels_v2(&duels, Some(&body), lang))
             }
             _ => return Err(VexoraError::Validation(tr(lang, "Invalid Card subcommand.", "Subcommand Card tidak valid.").into())),
         },

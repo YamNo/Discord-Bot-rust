@@ -1,7 +1,7 @@
 use crate::cache::CacheService;
 use crate::models::{
     AuditLog, EconomyTxRow, GameStat, InventoryEntry, LeaderboardCategory, LeaderboardEntry,
-    Player, PlayerAchievement, ServerSettings, UserSettings, VexoraResult,
+    OutboxEntry, Player, PlayerAchievement, ReminderPref, ServerSettings, UserSettings, VexoraResult,
 };
 use crate::utils::{Lang, now_unix};
 use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
@@ -508,6 +508,198 @@ impl Database {
         .await?;
         self.get_or_create_server_settings(guild_id, "VEXORA Guild")
             .await
+    }
+
+    /// Reads the guild's reward multipliers, defaulting to `(1.0, 1.0)` and clamping bad data.
+    pub async fn server_reward_multipliers(&self, guild_id: Option<&str>) -> (f64, f64) {
+        let Some(guild_id) = guild_id.filter(|g| !g.is_empty()) else {
+            return (1.0, 1.0);
+        };
+        let row: Result<Option<(f64, f64)>, _> = sqlx::query_as(
+            "SELECT xp_multiplier, economy_multiplier FROM server_settings WHERE guild_id = ?",
+        )
+        .bind(guild_id)
+        .fetch_optional(&self.pool)
+        .await;
+        match row {
+            Ok(Some((xp, eco))) => (xp.clamp(0.1, 5.0), eco.clamp(0.1, 5.0)),
+            _ => (1.0, 1.0),
+        }
+    }
+
+    /// Sets the guild's reminder feature state and target channel.
+    pub async fn set_server_reminder_channel(
+        &self,
+        guild_id: &str,
+        enabled: bool,
+        channel_id: Option<&str>,
+    ) -> VexoraResult<ServerSettings> {
+        self.get_or_create_server_settings(guild_id, "VEXORA Guild")
+            .await?;
+        sqlx::query(
+            "UPDATE server_settings SET reminder_enabled = ?, reminder_channel_id = ?, updated_at = ? WHERE guild_id = ?",
+        )
+        .bind(i64::from(enabled))
+        .bind(channel_id)
+        .bind(now_unix())
+        .bind(guild_id)
+        .execute(&self.pool)
+        .await?;
+        self.get_or_create_server_settings(guild_id, "VEXORA Guild")
+            .await
+    }
+
+    /// Fetches or initializes a user's reminder preferences.
+    pub async fn get_or_create_reminder_prefs(
+        &self,
+        user_id: &str,
+    ) -> VexoraResult<ReminderPref> {
+        let now = now_unix();
+        sqlx::query("INSERT OR IGNORE INTO reminder_prefs (user_id, updated_at) VALUES (?, ?)")
+            .bind(user_id)
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        let prefs = sqlx::query_as::<_, ReminderPref>(
+            "SELECT * FROM reminder_prefs WHERE user_id = ?",
+        )
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(prefs)
+    }
+
+    /// Updates DM opt-in and per-category reminder toggles.
+    pub async fn update_reminder_prefs(
+        &self,
+        user_id: &str,
+        dm_enabled: Option<bool>,
+        notify_daily: Option<bool>,
+        notify_quests: Option<bool>,
+        notify_events: Option<bool>,
+    ) -> VexoraResult<ReminderPref> {
+        let cur = self.get_or_create_reminder_prefs(user_id).await?;
+        sqlx::query(
+            "UPDATE reminder_prefs SET dm_enabled = ?, notify_daily = ?, notify_quests = ?, notify_events = ?, updated_at = ? WHERE user_id = ?",
+        )
+        .bind(dm_enabled.map_or(cur.dm_enabled, i64::from))
+        .bind(notify_daily.map_or(cur.notify_daily, i64::from))
+        .bind(notify_quests.map_or(cur.notify_quests, i64::from))
+        .bind(notify_events.map_or(cur.notify_events, i64::from))
+        .bind(now_unix())
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
+        self.get_or_create_reminder_prefs(user_id).await
+    }
+
+    /// Inserts an outbox row, ignoring duplicates via `dedupe_key`.
+    pub async fn enqueue_notification(
+        &self,
+        user_id: &str,
+        guild_id: Option<&str>,
+        kind: &str,
+        destination: &str,
+        dedupe_key: &str,
+        payload: &str,
+    ) -> VexoraResult<bool> {
+        let now = now_unix();
+        let res = sqlx::query(
+            r#"
+            INSERT OR IGNORE INTO notification_outbox (
+                user_id, guild_id, kind, destination, dedupe_key, payload, status, attempts, next_attempt_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)
+            "#,
+        )
+        .bind(user_id)
+        .bind(guild_id)
+        .bind(kind)
+        .bind(destination)
+        .bind(dedupe_key)
+        .bind(payload)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Claims a batch of due outbox rows and marks them as `sending` so they are not duplicated.
+    pub async fn claim_due_notifications(&self, limit: i64) -> VexoraResult<Vec<OutboxEntry>> {
+        let now = now_unix();
+        let mut tx = self.pool.begin().await?;
+        let rows = sqlx::query_as::<_, OutboxEntry>(
+            "SELECT * FROM notification_outbox WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY id ASC LIMIT ?",
+        )
+        .bind(now)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?;
+        for row in &rows {
+            sqlx::query("UPDATE notification_outbox SET status = 'sending' WHERE id = ? AND status = 'pending'")
+                .bind(row.id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(rows)
+    }
+
+    /// Marks a claimed notification as sent.
+    pub async fn mark_notification_sent(&self, id: i64) -> VexoraResult<()> {
+        sqlx::query("UPDATE notification_outbox SET status = 'sent', sent_at = ? WHERE id = ?")
+            .bind(now_unix())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Reschedules a failed notification with backoff, or marks it `failed` after max attempts.
+    pub async fn mark_notification_failed(&self, id: i64, attempts: i64) -> VexoraResult<()> {
+        let backoff = match attempts {
+            1 => 60,
+            2 => 300,
+            3 => 1800,
+            _ => 0,
+        };
+        if backoff == 0 {
+            sqlx::query("UPDATE notification_outbox SET status = 'failed', attempts = ? WHERE id = ?")
+                .bind(attempts)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        } else {
+            sqlx::query(
+                "UPDATE notification_outbox SET status = 'pending', attempts = ?, next_attempt_at = ? WHERE id = ?",
+            )
+            .bind(attempts)
+            .bind(now_unix() + backoff)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Skips a notification that no longer applies (e.g. user disabled DMs).
+    pub async fn skip_notification(&self, id: i64, reason: &str) -> VexoraResult<()> {
+        sqlx::query("UPDATE notification_outbox SET status = 'skipped', payload = ? WHERE id = ?")
+            .bind(reason)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Records the last DM timestamp so reminders respect the per-user rate limit.
+    pub async fn touch_reminder_dm(&self, user_id: &str) -> VexoraResult<()> {
+        sqlx::query("UPDATE reminder_prefs SET last_dm_at = ? WHERE user_id = ?")
+            .bind(now_unix())
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn record_audit(

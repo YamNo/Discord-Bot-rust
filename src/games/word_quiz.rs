@@ -8,7 +8,7 @@ use crate::utils::theme::{
 use crate::utils::validation::validate_wordle_guess;
 use rand::RngExt;
 use rand::seq::SliceRandom;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use twilight_model::channel::message::component::{ButtonStyle, Component};
 
 use super::session::{
@@ -101,6 +101,8 @@ pub fn create_wordle(id: String, p1: PlayerInfo) -> GameSession {
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::Wordle(WordleState::new()),
     }
@@ -327,6 +329,8 @@ pub fn create_hangman(id: String, p1: PlayerInfo) -> GameSession {
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::Hangman(HangmanState::new()),
     }
@@ -656,6 +660,8 @@ pub fn create_trivia(id: String, p1: PlayerInfo) -> GameSession {
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::Trivia(TriviaState::new("All".into(), "All".into())),
     }
@@ -864,6 +870,8 @@ pub fn create_quiz_battle(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::QuizBattle(state),
     }
@@ -1158,6 +1166,8 @@ pub fn create_math_battle(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::MathBattle(state),
     }

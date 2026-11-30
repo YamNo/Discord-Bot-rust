@@ -56,11 +56,12 @@ Setelah dapat URL dengan `client_id=YOUR_APP_ID`, paste di browser. Bot langsung
 | 15 | `/leaderboard [category]` | leveling | Top 100 sesuai kategori. |
 | 16 | `/rpg` | rpg | Mulai petualangan RPG (explore/class/battle). |
 | 17 | `/pet` | pets | Catch, Feed, Train, Evolve, Trade, Battle. |
-| 18 | `/card` | cards | Pull banner, pack, upgrade, duel. |
-| 19 | `/guild` | guilds | Buat / kelola / wars. |
-| 20 | `/tournament` | tournaments | Daftar / buat / lihat bracket. |
+| 18 | `/card` | cards | Pull banner, pack, upgrade, duel PvP (`duel`/`duels`). |
+| 19 | `/guild` | guilds | Buat / kelola / wars, plus admin `kick` `role` `announce`. |
+| 20 | `/tournament` | tournaments | Daftar / buat / bracket, plus `report` `confirm` `dispute` `resolve`. |
 | 21 | `/market` / `/marketplace` | marketplace | Beli / jual item. |
 | 22 | `/quest` ` /battlepass /event /prestige` | progression | Quest, BP tiers, event boss, prestige. |
+| 23 | `/reminder` | notifications | Opt-in DM & channel reminders (`on` `off` `status` `channel` `test`). |
 
 > Catatan: daftar final mengikuti handler di `src/handlers/` — bisa bertambah dengan sub-command.
 
@@ -153,7 +154,8 @@ Setelah dapat URL dengan `client_id=YOUR_APP_ID`, paste di browser. Bot langsung
 - **Transparent drop rate** tercantum di embed banner.
 - **Pity System**: dijamin mythic dalam 50 pull.
 - **Pack** dan **Card Upgrade** menggabungkan duplicate.
-- **PvE Card Duel** melawan NPC AI.
+- **PvE Card Duel** melawan NPC AI (`/card battle`).
+- **PvP Card Duel** (`/card duel user:@x card_id:...`) — tersimpan di tabel `card_duels`, berlaku 10 menit, Accept lewat `/card duels` atau tombol; reward idempoten dan tidak melewati multiplier server.
 
 ---
 
@@ -161,7 +163,8 @@ Setelah dapat URL dengan `client_id=YOUR_APP_ID`, paste di browser. Bot langsung
 - **Roles**: Master, Co-Leader, Officer, Member (RBAC penuh).
 - **Treasury** bersama + log transaksi transparan.
 - **Upgrade** level guild dengan benefit kolektif.
-- **Pengumuman** pin di channel khusus.
+- **Pengumuman** pin di channel khusus (`/guild announce`).
+- **Admin**: `/guild kick user:@x` (min. Officer) dan `/guild role user:@x role:<member|officer|co_leader>` (min. Co-Leader; Master tidak bisa diubah).
 - **Guild Wars**: declare war → contest resource → winner ambil hadiah.
 
 ---
@@ -169,6 +172,9 @@ Setelah dapat URL dengan `client_id=YOUR_APP_ID`, paste di browser. Bot langsung
 ### Tournaments (`src/tournaments/`)
 - 3 bracket: **Single Elimination**, **Double Elimination**, **Round Robin**.
 - **Entry fee** dari wallet, **auto-refund** bila turnamen di-cancel.
+- **Lapor hasil**: `/tournament report match:<id> winner:@x [score:]` — hanya mencatat, tidak mengubah bracket.
+- **Konfirmasi**: `/tournament confirm match:<id>` oleh lawan memfinalisasi sekali (poin, eliminasi, ronde berikutnya, reward juara).
+- **Sengketa**: `/tournament dispute match:<id>`, lalu `/tournament resolve match:<id> winner:@x` oleh kreator/admin.
 - **Live leaderboard** di dashboard publik.
 
 ---
@@ -192,12 +198,21 @@ Setelah dapat URL dengan `client_id=YOUR_APP_ID`, paste di browser. Bot langsung
 - `MultiplayerManager` — manages lobby, timeouts, dan matchmaking antar-user.
 - `AntiSpamGuard` — pelacakan per-user dan per-channel untuk cooldown otomatis dan rate limit.
 - `BotContext` — shared `Arc<...>` state dipakai handler sehingga semua modul share state DB + cache.
+- `reminders::spawn_reminder_worker` — tiap 15 menit mengantrekan daily/quest/event ke `notification_outbox` dan mengirim DM/channel dengan dedupe, rate limit 6 jam, dan retry backoff.
+- `notifications` (`src/notifications/`) — helper kirim pesan channel/DM, welcome (`GuildMemberAdd`), dan pengumuman level-up (hormati `server_settings`).
+
+### Server Reward Multipliers
+- `xp_multiplier` & `economy_multiplier` dari `server_settings` diterapkan **hanya** pada reward mini-game di `settle_solo`/`settle_multiplayer`.
+- Nilai diklem `0.1–5.0`; sesi tanpa guild (DM) memakai `1.0`.
 
 ---
 
 ## 5. Permission & Rate Limit
 - **Slash command rate**: setiap interaction diproses via Axum middleware; user yang hit > 5 cmd/sec di-threadsame akan di-reject dengan embed "Please slow down".
 - **Admin command** (delete market listing, kick guild member, dst) hanya untuk user di `ADMIN_USER_IDS`.
+- **Guild admin** (`/guild kick|role|announce`) mengikuti RBAC guild, bukan `ADMIN_USER_IDS`: Officer untuk kick/announce, Co-Leader untuk role.
+- **Reminder channel** (`/reminder channel`) memerlukan permission Discord **Manage Server** / **Administrator**.
+- **Privileged intent**: `GUILD_MEMBERS` harus aktif di Discord Developer Portal untuk welcome notification.
 - **OAuth role-based** di dashboard: `ADMIN_USER_IDS` mendapat tab `Admin Panel`.
 
 ---

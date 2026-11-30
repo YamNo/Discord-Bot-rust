@@ -1,7 +1,7 @@
 use crate::cards::{CardAlbumStats, CardService, GachaPullItem};
 use crate::guilds::{GuildMemberProfile, GuildRole};
 use crate::models::{
-    EventParticipant, Guild, GuildWar, MarketListing, MarketTransaction, Player, PrestigeHistory,
+    CardDuel, EventParticipant, Guild, GuildWar, MarketListing, MarketTransaction, Player, PrestigeHistory,
     Rarity, RpgCharacter, RpgClass, RpgEquipment, RpgInventoryItem, RpgZone, SeasonalEvent,
     Tournament, TournamentMatch, TournamentPlayer, UserBattlePass, UserCard, UserPet, UserQuest,
 };
@@ -422,6 +422,52 @@ pub fn render_cards_v2(
         v2_btn("eco:card:pack", "📦 Card Pack (400🪙)", ButtonStyle::Secondary, false),
     ]));
 
+    vec![v2_container(COLOR_PURPLE, children)]
+}
+
+pub fn render_card_duels_v2(
+    duels: &[CardDuel],
+    notice: Option<&str>,
+    lang: Lang,
+) -> Vec<Component> {
+    let mut children = vec![
+        v2_text("## ⚔️ Card PvP Duels"),
+        v2_divider(),
+    ];
+    if let Some(m) = notice {
+        children.push(v2_text(m.to_string()));
+        children.push(v2_divider());
+    }
+    let pending: Vec<&CardDuel> = duels.iter().filter(|d| d.status == "pending").collect();
+    let action_children: Vec<Component> = pending
+        .iter()
+        .take(3)
+        .map(|d| {
+            v2_action_row(vec![
+                v2_btn(
+                    format!("eco:cardduel:accept:{}", d.id),
+                    format!("#{} Accept", d.id),
+                    ButtonStyle::Success,
+                    false,
+                ),
+                v2_btn(
+                    format!("eco:cardduel:decline:{}", d.id),
+                    format!("#{} Decline", d.id),
+                    ButtonStyle::Danger,
+                    false,
+                ),
+            ])
+        })
+        .collect();
+    if action_children.is_empty() {
+        children.push(v2_text(tr(
+            lang,
+            "No pending duels. Use `/card duel` to challenge another player.",
+            "Tidak ada duel pending. Gunakan `/card duel` untuk menantang pemain lain.",
+        )));
+    } else {
+        children.extend(action_children);
+    }
     vec![v2_container(COLOR_PURPLE, children)]
 }
 

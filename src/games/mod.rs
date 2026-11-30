@@ -32,6 +32,7 @@ pub async fn launch_solo_game(
     game: GameId,
     player: PlayerInfo,
     wager: i64,
+    guild_id: Option<String>,
 ) -> VexoraResult<String> {
     if wager > 0 {
         if !game.supports_wager() {
@@ -44,7 +45,7 @@ pub async fn launch_solo_game(
     }
 
     let id = games.new_id();
-    let session = match game {
+    let mut session = match game {
         GameId::TicTacToe => board::create_tictactoe(id.clone(), player, None, wager),
         GameId::Rps => casino::create_rps(id.clone(), player, None, wager),
         GameId::Wordle => word_quiz::create_wordle(id.clone(), player),
@@ -71,6 +72,7 @@ pub async fn launch_solo_game(
         GameId::CoinFlip => casino::create_coinflip(id.clone(), player, None, wager),
         GameId::DiceRoll => casino::create_dice(id.clone(), player, None, wager),
     };
+    session.guild_id = guild_id;
 
     games.insert_session(session);
     Ok(id)
@@ -83,6 +85,7 @@ pub async fn launch_multiplayer_game(
     game: GameId,
     players: Vec<PlayerInfo>,
     wager: i64,
+    guild_id: Option<String>,
 ) -> VexoraResult<String> {
     if !game.supports_multiplayer() {
         return Err(VexoraError::Validation(format!(
@@ -118,7 +121,7 @@ pub async fn launch_multiplayer_game(
     let id = games.new_id();
     let p1 = players[0].clone();
     let p2 = players.get(1).cloned();
-    let session = match game {
+    let mut session = match game {
         GameId::TicTacToe => board::create_tictactoe(id.clone(), p1, p2, wager),
         GameId::Rps => casino::create_rps(id.clone(), p1, p2, wager),
         GameId::ConnectFour => board::create_connect4(id.clone(), p1, p2, wager),
@@ -135,6 +138,7 @@ pub async fn launch_multiplayer_game(
         GameId::DiceRoll => casino::create_dice(id.clone(), p1, p2, wager),
         _ => return Err(VexoraError::Validation("Game tidak mendukung multiplayer.".into())),
     };
+    session.guild_id = guild_id;
 
     games.insert_session(session);
     Ok(id)

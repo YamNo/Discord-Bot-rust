@@ -15,6 +15,8 @@ use crate::utils::theme::{
     COLOR_BLUE, COLOR_SUCCESS, v2_container, v2_ephemeral, v2_response,
     v2_response_with_attachments, v2_text,
 };
+use crate::utils::now_unix;
+use twilight_model::guild::Permissions;
 use crate::utils::validation::{normalize_room_code, validate_wager};
 use crate::utils::{Lang, tr};
 use twilight_model::{
@@ -28,7 +30,10 @@ use twilight_model::{
     http::interaction::InteractionResponse,
     user::User,
 };
-use twilight_util::builder::command::{CommandBuilder, IntegerBuilder, StringBuilder, UserBuilder};
+use twilight_util::builder::command::{
+    BooleanBuilder, ChannelBuilder, CommandBuilder, IntegerBuilder, SubCommandBuilder, StringBuilder,
+    UserBuilder,
+};
 
 use crate::games::session::GameManager;
 
@@ -242,6 +247,25 @@ pub fn build_commands() -> Vec<Command> {
             CommandType::ChatInput,
         )
         .build(),
+        CommandBuilder::new(
+            "reminder",
+            "Opt-in reminders for daily rewards, quests, and events (DM & server channel)",
+            CommandType::ChatInput,
+        )
+        .option(
+            SubCommandBuilder::new("on", "Enable personal DM reminders")
+                .option(BooleanBuilder::new("daily", "Remind me about daily rewards"))
+                .option(BooleanBuilder::new("quests", "Remind me about claimable quests"))
+                .option(BooleanBuilder::new("events", "Remind me about active events")),
+        )
+        .option(SubCommandBuilder::new("off", "Disable all personal DM reminders"))
+        .option(SubCommandBuilder::new("status", "Show your reminder preferences"))
+        .option(
+            SubCommandBuilder::new("channel", "Set the server reminder channel (Manage Server only)")
+                .option(ChannelBuilder::new("channel", "Channel for reminder announcements").required(true)),
+        )
+        .option(SubCommandBuilder::new("test", "Send a test reminder to yourself"))
+        .build(),
     ];
     cmds.extend(ecosystem_cmds::build_ecosystem_commands());
     cmds
@@ -386,6 +410,7 @@ pub async fn handle_slash_command(
                             name: actor_display,
                         },
                         wager,
+                        interaction.guild_id.map(|g| g.get().to_string()),
                     )
                     .await?;
                     let arc = games.get_session(&sid)?;
@@ -510,6 +535,8 @@ pub async fn handle_slash_command(
             ))
         }
 
+        "reminder" => handle_reminder_command(db, interaction, data, &actor_id, lang).await,
+
         other => Ok(v2_ephemeral(vec![v2_container(
             COLOR_BLUE,
             vec![v2_text(match lang {
@@ -517,6 +544,146 @@ pub async fn handle_slash_command(
                 Lang::Id => format!("Perintah `/{other}` tidak dikenal."),
             })],
         )])),
+    }
+}
+
+/// Handles `/reminder` subcommands for personal DM opt-in and server channel setup.
+async fn handle_reminder_command(
+    db: &Database,
+    interaction: &Interaction,
+    data: &CommandData,
+    actor_id: &str,
+    lang: Lang,
+) -> VexoraResult<InteractionResponse> {
+    let Some(opt) = data.options.first() else {
+        return Ok(v2_ephemeral(vec![v2_container(
+            COLOR_BLUE,
+            vec![v2_text(
+                tr(lang, "Choose a `/reminder` subcommand.", "Pilih subcommand `/reminder`.").to_string(),
+            )],
+        )]));
+    };
+    let (sub, opts) = match &opt.value {
+        CommandOptionValue::SubCommand(inner) => (opt.name.as_str(), inner.as_slice()),
+        _ => ("", &[][..]),
+    };
+    let sub_bool = |name: &str| -> Option<bool> {
+        opts.iter().find(|o| o.name == name).and_then(|o| match &o.value {
+            CommandOptionValue::Boolean(b) => Some(*b),
+            _ => None,
+        })
+    };
+
+    match sub {
+        "on" => {
+            let prefs = db
+                .update_reminder_prefs(
+                    actor_id,
+                    Some(true),
+                    sub_bool("daily"),
+                    sub_bool("quests"),
+                    sub_bool("events"),
+                )
+                .await?;
+            Ok(v2_ephemeral(vec![v2_container(
+                COLOR_SUCCESS,
+                vec![v2_text(render_reminder_status_text(&prefs, lang))],
+            )]))
+        }
+        "off" => {
+            let prefs = db.update_reminder_prefs(actor_id, Some(false), None, None, None).await?;
+            Ok(v2_ephemeral(vec![v2_container(
+                COLOR_BLUE,
+                vec![v2_text(render_reminder_status_text(&prefs, lang))],
+            )]))
+        }
+        "status" => {
+            let prefs = db.get_or_create_reminder_prefs(actor_id).await?;
+            Ok(v2_ephemeral(vec![v2_container(
+                COLOR_BLUE,
+                vec![v2_text(render_reminder_status_text(&prefs, lang))],
+            )]))
+        }
+        "channel" => {
+            let can_manage = interaction
+                .member
+                .as_ref()
+                .map(|m| {
+                    m.permissions.is_some_and(|p| {
+                        p.contains(Permissions::MANAGE_GUILD)
+                            || p.contains(Permissions::ADMINISTRATOR)
+                    })
+                })
+                .unwrap_or(false);
+            if !can_manage {
+                return Err(VexoraError::UnauthorizedAction);
+            }
+            let guild_id = interaction
+                .guild_id
+                .ok_or_else(|| VexoraError::Validation("Command ini hanya bisa dipakai di server.".into()))?;
+            let channel_id = opts.iter().find_map(|o| match &o.value {
+                CommandOptionValue::Channel(id) => Some(id.get().to_string()),
+                _ => None,
+            });
+            let Some(channel_id) = channel_id else {
+                return Err(VexoraError::Validation("Pilih channel tujuan.".into()));
+            };
+            db.set_server_reminder_channel(&guild_id.get().to_string(), true, Some(&channel_id))
+                .await?;
+            Ok(v2_ephemeral(vec![v2_container(
+                COLOR_SUCCESS,
+                vec![v2_text(match lang {
+                    Lang::En => format!("🔔 Server reminders will be posted in <#{channel_id}>."),
+                    Lang::Id => format!("🔔 Pengingat server akan dikirim ke <#{channel_id}>."),
+                })],
+            )]))
+        }
+        "test" => {
+            let now = now_unix();
+            let key = format!("test:{actor_id}:{now}");
+            db.enqueue_notification(
+                actor_id,
+                interaction.guild_id.map(|g| g.get().to_string()).as_deref(),
+                "test",
+                "dm",
+                &key,
+                match lang {
+                    Lang::En => "🔔 Test reminder from VEXORA! Your daily reward is ready.",
+                    Lang::Id => "🔔 Pengingat uji dari VEXORA! Hadiah harianmu sudah siap.",
+                },
+            )
+            .await?;
+            Ok(v2_ephemeral(vec![v2_container(
+                COLOR_SUCCESS,
+                vec![v2_text(match lang {
+                    Lang::En => "✅ Test reminder queued. It will be delivered shortly.".to_string(),
+                    Lang::Id => "✅ Pengingat uji diantrekan. Akan dikirim sebentar lagi.".to_string(),
+                })],
+            )]))
+        }
+        _ => Err(VexoraError::Validation(
+            tr(lang, "Invalid Reminder subcommand.", "Subcommand Reminder tidak valid.").to_string(),
+        )),
+    }
+}
+
+fn render_reminder_status_text(prefs: &crate::models::ReminderPref, lang: Lang) -> String {
+    let yn = |v: i64| if v != 0 { "on" } else { "off" };
+    match lang {
+        Lang::En => format!(
+            "## 🔔 Reminder Preferences\nDM reminders: **{}**\n• Daily: **{}**\n• Quests: **{}**\n• Events: **{}**",
+            yn(prefs.dm_enabled),
+            yn(prefs.notify_daily),
+            yn(prefs.notify_quests),
+            yn(prefs.notify_events)
+        ),
+        Lang::Id => format!(
+            "## 🔔 Preferensi Pengingat\nPengingat DM: **{}**\n• Harian: **{}**\n• Quest: **{}**\n• Event: **{}**",
+            yn(prefs.dm_enabled),
+            yn(prefs.notify_daily),
+            yn(prefs.notify_quests),
+            yn(prefs.notify_events)
+        ),
     }
 }
 

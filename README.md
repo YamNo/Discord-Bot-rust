@@ -56,6 +56,8 @@ DATABASE_URL=sqlite://vexora_bot.db?mode=rwc
 ```
 > Di Discord Developer Portal -> **OAuth2**, tambahkan Redirect URI `http://localhost:3001/api/auth/callback` (lokal) dan `https://api.vxora.my.id/api/auth/callback` (production). Panduan lengkap DNS & Vercel untuk `vxora.my.id` tersedia di `frontend/README.md`.
 
+> **Server Members Intent wajib aktif** (Developer Portal -> Bot -> Privileged Gateway Intents) agar notifikasi sambutan anggota baru berfungsi. Tanpa intent ini bot gagal start.
+
 ### 2. Rekomendasi Hosting 1 GB RAM / 1 vCPU / 15 GB NVMe
 - **Sangat Cukup** untuk menjalankan binary release **Bot Discord + Axum REST API + WebSocket + SQLite**.
 - Pisahkan Web Dashboard (`frontend/`) ke **Vercel** (gratis) agar server 1 GB RAM fokus 100% ke Rust Bot + API.
@@ -83,6 +85,18 @@ pnpm run build
 pnpm run start
 ```
 Buka `http://localhost:3000` di browser.
+
+---
+
+### 5. Update ke VPS
+1. Build binary Linux di PC/CI (jangan di VPS 1 GB): `cargo build --release --target x86_64-unknown-linux-musl`.
+2. Backup DB: `sqlite3 vexora_bot.db ".backup 'vexora_bot-backup-$(date +%F).db'"`.
+3. Upload binary + `.env` (jangan timpa `.env` produksi) via `scp`/`rsync`.
+4. `sudo systemctl restart vexora-bot` lalu cek `journalctl -u vexora-bot -f`; migrasi SQLx otomatis saat startup.
+5. Frontend: `git pull && pnpm install && pnpm run build` lalu restart proses, atau push ke Vercel.
+6. Rollback: kembalikan binary sebelumnya + restore backup DB.
+
+Runbook lengkap ada di [`prd.md`](./prd.md) bagian **6.1 Deployment & Update VPS**.
 
 ---
 

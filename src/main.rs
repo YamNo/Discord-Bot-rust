@@ -160,6 +160,9 @@ async fn main() -> anyhow::Result<()> {
         warn!("DB_BACKUP_WEBHOOK_URL not configured; weekly webhook backup disabled.");
     }
 
+    vexora_bot::systems::reminders::log_startup(900);
+    vexora_bot::systems::reminders::spawn_reminder_worker(db.clone(), Arc::clone(&http), 900);
+
     // Keep Discord HTTPS TLS connection warm so idle interactions never stall >3s (prevents 10062).
     let http_keepalive = Arc::clone(&http);
     tokio::spawn(async move {
@@ -211,7 +214,7 @@ async fn main() -> anyhow::Result<()> {
         Status::Online,
     )?;
 
-    let shard_config = ConfigBuilder::new(token, Intents::GUILDS)
+    let shard_config = ConfigBuilder::new(token, Intents::GUILDS | Intents::GUILD_MEMBERS)
         .presence(presence)
         .build();
     let mut shard = Shard::with_config(ShardId::ONE, shard_config);

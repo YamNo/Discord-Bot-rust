@@ -7,7 +7,7 @@ use crate::utils::theme::{
 };
 use rand::RngExt;
 use rand::seq::SliceRandom;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use twilight_model::channel::message::component::{ButtonStyle, Component};
 
 use super::session::{
@@ -65,6 +65,8 @@ pub fn create_tictactoe(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::TicTacToe(TicTacToeState::new(vs_ai)),
     }
@@ -399,6 +401,8 @@ pub fn create_minesweeper(id: String, p1: PlayerInfo, wager: i64, mines: usize) 
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::Minesweeper(MinesweeperState::new(mines)),
     }
@@ -719,6 +723,8 @@ pub fn create_connect4(
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::ConnectFour(ConnectFourState::new(vs_ai)),
     }
@@ -950,6 +956,8 @@ pub fn create_memory(id: String, p1: PlayerInfo) -> GameSession {
         finished: false,
         created_at: crate::utils::now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: GameState::MemoryMatch(MemoryState::new()),
     }

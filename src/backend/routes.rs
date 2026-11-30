@@ -1162,6 +1162,10 @@ pub struct UpdateServerConfigReq {
     pub xp_multiplier: f64,
     pub economy_multiplier: f64,
     pub market_tax_bps: i64,
+    #[serde(default)]
+    pub reminder_enabled: Option<bool>,
+    #[serde(default)]
+    pub reminder_channel_id: Option<String>,
 }
 
 pub async fn server_update_config(
@@ -1187,6 +1191,18 @@ pub async fn server_update_config(
             req.market_tax_bps,
         )
         .await?;
+    let updated = if let Some(enabled) = req.reminder_enabled {
+        state
+            .db
+            .set_server_reminder_channel(
+                &guild_id,
+                enabled,
+                req.reminder_channel_id.as_deref(),
+            )
+            .await?
+    } else {
+        updated
+    };
     let _ = state
         .db
         .record_audit(
@@ -1200,6 +1216,40 @@ pub async fn server_update_config(
         )
         .await;
     Ok(Json(serde_json::json!({ "ok": true, "settings": updated })))
+}
+
+pub async fn me_get_reminders(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let prefs = state.db.get_or_create_reminder_prefs(&user.user_id).await?;
+    Ok(Json(serde_json::json!({ "prefs": prefs })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateReminderReq {
+    pub dm_enabled: Option<bool>,
+    pub notify_daily: Option<bool>,
+    pub notify_quests: Option<bool>,
+    pub notify_events: Option<bool>,
+}
+
+pub async fn me_update_reminders(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<UpdateReminderReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let prefs = state
+        .db
+        .update_reminder_prefs(
+            &user.user_id,
+            req.dm_enabled,
+            req.notify_daily,
+            req.notify_quests,
+            req.notify_events,
+        )
+        .await?;
+    Ok(Json(serde_json::json!({ "ok": true, "prefs": prefs })))
 }
 
 // ============================================================================

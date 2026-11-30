@@ -165,6 +165,8 @@ pub fn create_social_game(
         finished: false,
         created_at: now_unix(),
         last_rewards: HashMap::new(),
+        guild_id: None,
+        rewarded_levels: HashSet::new(),
         lang: crate::utils::Lang::En,
         state: match kind {
             SocialKind::Werewolf => GameState::Werewolf(st),
