@@ -367,12 +367,49 @@ export function PremiumPanel({
 }) {
   const id = lang === "id";
   const [proof, setProof] = useState("");
+  const [proofImages, setProofImages] = useState<Record<number, { dataUrl: string; name: string }>>({});
+  const [uploadingId, setUploadingId] = useState<number | null>(null);
   const active = data?.active_tier;
   const entitlement = data?.entitlement;
   const purchases: any[] = data?.purchases || [];
   const tierDefs: any[] = tiers?.tiers || [];
   const proofChannelId = tiers?.proof_channel_id || "1577309391462334514";
   const proofChannelUrl = tiers?.proof_channel_url || "https://discord.gg/Nu4a9ytera";
+
+  const handleSelectProofFile = (purchaseId: number, file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      notify(false, id ? "File harus berupa gambar screenshot (PNG/JPG/WEBP)." : "File must be an image screenshot (PNG/JPG/WEBP).");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!rawDataUrl) return;
+      if (file.size <= 900 * 1024) {
+        setProofImages((prev) => ({ ...prev, [purchaseId]: { dataUrl: rawDataUrl, name: file.name } }));
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 1400;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx2d = canvas.getContext("2d");
+        if (ctx2d) {
+          ctx2d.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const compressed = canvas.toDataURL("image/jpeg", 0.85);
+          setProofImages((prev) => ({ ...prev, [purchaseId]: { dataUrl: compressed, name: file.name } }));
+        } else {
+          setProofImages((prev) => ({ ...prev, [purchaseId]: { dataUrl: rawDataUrl, name: file.name } }));
+        }
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
 
   const createInvoice = async (tier: string) => {
     try {
@@ -383,8 +420,8 @@ export function PremiumPanel({
       notify(
         true,
         id
-          ? `Invoice #${r.purchase.id} dibuat! Scan QRIS lalu kirim bukti transfer ke channel Discord #${r.proof_channel_id || proofChannelId}.`
-          : `Invoice #${r.purchase.id} created! Scan QRIS then send your transfer proof to Discord channel #${r.proof_channel_id || proofChannelId}.`,
+          ? `Invoice #${r.purchase.id} dibuat! Scan QRIS lalu upload screenshot bukti TF di bawah.`
+          : `Invoice #${r.purchase.id} created! Scan QRIS then upload your transfer screenshot below.`,
       );
       onRefresh();
     } catch (e: any) {
@@ -393,21 +430,43 @@ export function PremiumPanel({
   };
 
   const submitProof = async (purchaseId: number) => {
+    const selectedImg = proofImages[purchaseId];
+    if (!selectedImg && !proof.trim()) {
+      notify(
+        false,
+        id
+          ? "Pilih gambar screenshot bukti transfer atau isi referensi QRIS terlebih dahulu."
+          : "Please select a transfer screenshot or enter a QRIS reference first.",
+      );
+      return;
+    }
+    setUploadingId(purchaseId);
     try {
       const r = await apiFetch("/api/me/premium/proof", {
         method: "POST",
-        body: JSON.stringify({ purchase_id: purchaseId, proof }),
+        body: JSON.stringify({
+          purchase_id: purchaseId,
+          proof,
+          image_data_url: selectedImg?.dataUrl || null,
+        }),
       });
       notify(
         true,
         id
-          ? `Bukti tercatat & notifikasi terkirim ke channel ${r.proof_channel_id || proofChannelId}. Jangan lupa kirim screenshot TF di channel tersebut.`
-          : `Reference saved & forwarded to channel ${r.proof_channel_id || proofChannelId}. Please also attach your transfer screenshot there.`,
+          ? `Bukti TF & screenshot berhasil dikirim ke channel Discord #${r.proof_channel_id || proofChannelId}! Menunggu approve admin.`
+          : `Transfer proof & screenshot sent to Discord channel #${r.proof_channel_id || proofChannelId}! Waiting for admin approval.`,
       );
       setProof("");
+      setProofImages((prev) => {
+        const next = { ...prev };
+        delete next[purchaseId];
+        return next;
+      });
       onRefresh();
     } catch (e: any) {
       notify(false, e.message);
+    } finally {
+      setUploadingId(null);
     }
   };
 
@@ -511,18 +570,67 @@ export function PremiumPanel({
                 </p>
                 {(p.status === "pending_payment" || p.status === "submitted") && (
                   <div className="mt-2 flex flex-col gap-2">
+                    <label className="flex cursor-pointer items-center justify-between rounded-lg border border-dashed border-purple-400/50 bg-purple-500/10 px-3 py-2 text-xs text-purple-200 hover:bg-purple-500/20">
+                      <span>
+                        📷{" "}
+                        {proofImages[p.id]
+                          ? proofImages[p.id].name
+                          : id
+                            ? "Pilih Screenshot Bukti TF (PNG/JPG)"
+                            : "Choose Transfer Screenshot (PNG/JPG)"}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        className="hidden"
+                        onChange={(e) => handleSelectProofFile(p.id, e.target.files?.[0] || null)}
+                      />
+                    </label>
+                    {proofImages[p.id] && (
+                      <div className="relative rounded-lg border border-purple-500/30 bg-black/60 p-2">
+                        <img
+                          src={proofImages[p.id].dataUrl}
+                          alt="Preview Bukti TF"
+                          className="mx-auto max-h-40 rounded object-contain"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProofImages((prev) => {
+                              const next = { ...prev };
+                              delete next[p.id];
+                              return next;
+                            })
+                          }
+                          className="mt-1 w-full rounded bg-rose-600/30 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-600/50"
+                        >
+                          ✕ {id ? "Hapus Gambar" : "Remove Image"}
+                        </button>
+                      </div>
+                    )}
                     <input
                       value={proof}
                       onChange={(e) => setProof(e.target.value)}
-                      placeholder={id ? "Referensi / ID transaksi QRIS" : "QRIS transaction reference / ID"}
+                      placeholder={
+                        id
+                          ? "Catatan / ID transaksi (opsional jika upload SS)"
+                          : "Note / QRIS ref (optional when uploading SS)"
+                      }
                       className="rounded-lg border border-purple-500/30 bg-black/50 px-2.5 py-1.5 text-xs text-white"
                     />
                     <div className="flex flex-wrap gap-2">
                       <button
+                        disabled={uploadingId === p.id}
                         onClick={() => submitProof(p.id)}
-                        className="flex-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white"
+                        className="flex-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white disabled:opacity-50"
                       >
-                        {p.status === "submitted" ? (id ? "Perbarui Bukti" : "Update Proof") : id ? "Kirim Bukti" : "Submit Proof"}
+                        {uploadingId === p.id
+                          ? id
+                            ? "⏳ Mengirim..."
+                            : "⏳ Sending..."
+                          : id
+                            ? "📤 Upload SS & Kirim ke Channel"
+                            : "📤 Upload SS & Send to Channel"}
                       </button>
                       <a
                         href={proofChannelUrl}
@@ -530,7 +638,7 @@ export function PremiumPanel({
                         rel="noreferrer"
                         className="rounded-lg border border-indigo-400/40 bg-indigo-600/20 px-3 py-1.5 font-bold text-indigo-200 hover:bg-indigo-600/40"
                       >
-                        💬 {id ? "Kirim Screenshot di CH" : "Send Screenshot in CH"}
+                        💬 {id ? "Buka Channel" : "Open Channel"}
                       </a>
                     </div>
                   </div>

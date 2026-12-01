@@ -1481,12 +1481,19 @@ pub async fn me_premium_create(
     let tier = PremiumTier::from_str(&req.tier)
         .ok_or_else(|| ApiError::bad_request("Rank premium tidak valid (basic/pro/elite)."))?;
     let purchase = PremiumService::create_purchase(&state.db, &user.user_id, tier).await?;
-    if let Some(http) = state.discord_http.clone() {
-        let p = purchase.clone();
-        tokio::spawn(async move {
-            crate::notifications::notify_premium_qris_channel(http, p, None).await;
-        });
-    }
+    let http_bot = state.discord_http.clone();
+    let http_client = state.http_client.clone();
+    let p = purchase.clone();
+    tokio::spawn(async move {
+        crate::notifications::notify_premium_qris_with_image(
+            http_bot,
+            http_client,
+            p,
+            None,
+            None,
+        )
+        .await;
+    });
     Ok(Json(serde_json::json!({
         "ok": true,
         "purchase": purchase,
@@ -1498,7 +1505,10 @@ pub async fn me_premium_create(
 #[derive(Deserialize)]
 pub struct PremiumProofReq {
     pub purchase_id: i64,
+    #[serde(default)]
     pub proof: String,
+    #[serde(default)]
+    pub image_data_url: Option<String>,
 }
 
 pub async fn me_premium_submit_proof(
@@ -1506,14 +1516,48 @@ pub async fn me_premium_submit_proof(
     AuthUser(user): AuthUser,
     Json(req): Json<PremiumProofReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let uploaded_image = match req
+        .image_data_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(data_url) => Some(crate::notifications::decode_proof_image_data_url(
+            data_url,
+            req.purchase_id,
+            5 * 1024 * 1024,
+        )?),
+        None => None,
+    };
+
+    let trimmed_proof = req.proof.trim();
+    let stored_proof = match (trimmed_proof.is_empty(), &uploaded_image) {
+        (true, Some(img)) => format!("Screenshot bukti transfer ({})", img.filename),
+        (false, Some(img)) => format!("{trimmed_proof} | SS: {}", img.filename),
+        (false, None) => trimmed_proof.to_string(),
+        (true, None) => {
+            return Err(ApiError::bad_request(
+                "Upload screenshot bukti transfer atau isi referensi QRIS terlebih dahulu.",
+            ));
+        }
+    };
+
     let purchase =
-        PremiumService::submit_proof(&state.db, req.purchase_id, &user.user_id, &req.proof).await?;
-    if let Some(http) = state.discord_http.clone() {
-        let p = purchase.clone();
-        tokio::spawn(async move {
-            crate::notifications::notify_premium_qris_channel(http, p, None).await;
-        });
-    }
+        PremiumService::submit_proof(&state.db, req.purchase_id, &user.user_id, &stored_proof)
+            .await?;
+    let http_bot = state.discord_http.clone();
+    let http_client = state.http_client.clone();
+    let p = purchase.clone();
+    tokio::spawn(async move {
+        crate::notifications::notify_premium_qris_with_image(
+            http_bot,
+            http_client,
+            p,
+            None,
+            uploaded_image,
+        )
+        .await;
+    });
     Ok(Json(serde_json::json!({
         "ok": true,
         "purchase": purchase,

@@ -124,7 +124,6 @@ fn sqlite_cell_to_json(row: &sqlx::sqlite::SqliteRow, idx: usize) -> Value {
 
 /// Builds a pure-Rust RFC 7578 `multipart/form-data` payload for Discord Webhook with `.json` file attachment.
 pub fn build_discord_webhook_multipart(summary: &DbExportSummary) -> (String, Vec<u8>) {
-    let boundary = format!("----VexoraBackupBoundary{}", now_unix());
     let kb = (summary.file_bytes.len() as f64 / 1024.0).max(0.1);
     let players_count = summary.payload_json["tables"]["players"]
         .as_array()
@@ -148,28 +147,12 @@ pub fn build_discord_webhook_multipart(summary: &DbExportSummary) -> (String, Ve
             "timestamp": chrono::Utc::now().to_rfc3339(),
         }]
     });
-    let meta_str = serde_json::to_string(&meta_json).unwrap_or_else(|_| "{}".into());
-
-    let mut body = Vec::with_capacity(meta_str.len() + summary.file_bytes.len() + 512);
-    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-    body.extend_from_slice(
-        b"Content-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n",
-    );
-    body.extend_from_slice(meta_str.as_bytes());
-    body.extend_from_slice(b"\r\n");
-
-    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-    body.extend_from_slice(
-        format!(
-            "Content-Disposition: form-data; name=\"files[0]\"; filename=\"{}\"\r\nContent-Type: application/json\r\n\r\n",
-            summary.file_name
-        )
-        .as_bytes(),
-    );
-    body.extend_from_slice(&summary.file_bytes);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-
-    (format!("multipart/form-data; boundary={boundary}"), body)
+    crate::notifications::build_discord_webhook_file_multipart(
+        &meta_json,
+        &summary.file_name,
+        "application/json",
+        &summary.file_bytes,
+    )
 }
 
 /// Sends a full `.json` database export to the Discord Webhook URL and records the timestamp in `audit_logs`.

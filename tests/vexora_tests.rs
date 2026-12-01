@@ -1619,4 +1619,43 @@ async fn test_premium_qris_channel_routing_and_admin_subcommands() {
         true,
     )
     .unwrap();
+    validate_v2(
+        &vexora_bot::notifications::render_premium_invoice_notice_with_image_v2(
+            &purchase,
+            None,
+            Some("bukti-tf-1.png"),
+        ),
+        true,
+    )
+    .unwrap();
+
+    // Verify base64 PNG data URL decoding + multipart webhook body building
+    let sample_data_url = "data:image/png;base64,iVBORw0KGgo=";
+    let img = vexora_bot::notifications::decode_proof_image_data_url(
+        sample_data_url,
+        purchase.id,
+        1024 * 1024,
+    )
+    .unwrap();
+    assert_eq!(img.filename, format!("bukti-tf-{}.png", purchase.id));
+    assert_eq!(img.content_type, "image/png");
+    assert_eq!(&img.bytes[..4], b"\x89PNG");
+
+    let (ct, body) = vexora_bot::notifications::build_discord_webhook_file_multipart(
+        &serde_json::json!({"username": "test"}),
+        &img.filename,
+        &img.content_type,
+        &img.bytes,
+    );
+    assert!(ct.starts_with("multipart/form-data; boundary="));
+    assert!(body.windows(img.filename.len()).any(|w| w == img.filename.as_bytes()));
+
+    assert!(
+        vexora_bot::notifications::decode_proof_image_data_url(
+            "data:application/pdf;base64,JVBERi0=",
+            1,
+            1024,
+        )
+        .is_err()
+    );
 }

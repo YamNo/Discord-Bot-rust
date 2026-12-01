@@ -371,7 +371,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/me/reminders", get(routes::me_get_reminders).put(routes::me_update_reminders))
         .route("/api/me/premium", get(routes::me_premium))
         .route("/api/me/premium/create", post(routes::me_premium_create))
-        .route("/api/me/premium/proof", post(routes::me_premium_submit_proof))
+        .route(
+            "/api/me/premium/proof",
+            post(routes::me_premium_submit_proof)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
         .route("/api/me/premium/claim-vote", post(routes::me_premium_claim_vote))
         // Marketplace Trading
         .route("/api/market/create", post(routes::market_create))
