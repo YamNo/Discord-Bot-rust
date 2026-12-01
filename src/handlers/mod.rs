@@ -407,7 +407,10 @@ async fn handle_component_interaction(
                             .map(|a| a.badge.to_string())
                     })
                     .collect();
-                views::render_profile_card_v2(&player, rank, &badges, true, lang)
+                let premium_badge = crate::premium::PremiumService::active_tier(&ctx.db, &user_id)
+                    .await
+                    .map(|t| t.badge);
+                views::render_profile_card_v2(&player, rank, &badges, true, premium_badge.as_deref(), lang)
             }
             "leaderboard" => {
                 let total = ctx.db.count_players().await?;

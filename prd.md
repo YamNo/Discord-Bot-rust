@@ -114,7 +114,15 @@ Tujuan: menjadikan server Discord komunitas gaming **semakin hidup** lewat mini 
 - Pengiriman idempoten: baris diklaim dengan status `sending` sebelum dikirim, retry dengan backoff (1m/5m/30m), lalu `failed` setelah 5 percobaan. Kegagalan pengiriman tidak memengaruhi reward/aksi utama.
 - API dashboard: `GET/PUT /api/me/reminders`, dan `PUT /api/servers/{guild_id}/config` menerima `reminder_enabled` + `reminder_channel_id`.
 
-### 3.16 Backend API (`src/backend/`)
+### 3.16 Premium Membership (`/premium`, `src/premium/`)
+- 3 rank: **Basic $2**, **Pro $5**, **Elite $10** per 30 hari (harga tersimpan di `PremiumService::tiers()`).
+- Reward per rank: multiplier XP & Coin mini-game (Basic +10%, Pro +25%, Elite +50%), bonus `/daily` (+500 / +1.500 / +3.000 Coins), dan badge kosmetik di `/profile`.
+- **Pembayaran manual QRIS** (`payment_method = qris`): `POST /api/me/premium/create` membuat invoice `pending_payment`, `POST /api/me/premium/proof` menyimpan bukti, lalu admin approve/reject di Admin Panel (`/api/admin/premium/*`). Approve membuat entitlement 30 hari tepat sekali (guard transaksi + `is_premium`-style idempotensi).
+- **top.gg vote bonus:** `POST /api/webhooks/topgg` (header `Authorization` = `TOPGG_WEBHOOK_SECRET`) memberi **Basic 1 jam** lewat tabel `topgg_votes`, dihitung maksimal **sekali per 12 jam** per user.
+- Slash command `/premium status|tiers|buy|invoices`; multiplier premium diterapkan di settlement mini-game solo & multiplayer serta bonus `/daily`.
+- Dashboard: tab **Premium** (pilih rank, QRIS, upload bukti, status invoice) + panel admin untuk review invoice.
+
+### 3.17 Backend API (`src/backend/`)
 - Berjalan di `API_ADDR` (default `0.0.0.0:3001`).
 - Endpoint utama:
   - `GET /api/health` — health check.
@@ -124,13 +132,17 @@ Tujuan: menjadikan server Discord komunitas gaming **semakin hidup** lewat mini 
   - `GET /api/leaderboard` — top 100.
   - `GET /api/marketplace/listings` — listing publik.
   - `GET /api/guilds` & `GET /api/tournaments` — list publik.
+  - `GET /api/public/premium/tiers` — daftar rank Premium & harga (publik).
+  - `GET/POST /api/me/premium*` — status premium, buat invoice, submit bukti QRIS.
+  - `GET /api/admin/premium/purchases` + `POST /api/admin/premium/{id}/approve|reject` — review invoice.
+  - `POST /api/webhooks/topgg` — webhook vote top.gg (Bonus Basic 1 jam, cooldown 12 jam).
   - `WS /ws` — WebSocket real-time event (battle updates, transaction broadcast).
 - **Rate limiting** (IP & user) via Tower middleware.
 - **Admin telemetry** untuk user ID yang didaftarkan di `ADMIN_USER_IDS`.
 
 ### 3.17 Web Dashboard (`frontend/`)
 - Halaman publik (tanpa login): `/`, `/explore`, `/games`, `/leaderboard`, `/features`.
-- Dashboard login (`/dashboard`), 16 tab: Overview, My Profile, My Economy, My Inventory, My Characters, My Pets, My Cards, My Guild, My Tournament, Quests & Pass, Achievements, Marketplace, Prestige, Transactions, Settings, Server Mgmt, Admin Panel.
+- Dashboard login (`/dashboard`), 18 tab: Overview, My Profile, My Economy, My Inventory, My Characters, My Pets, My Cards, My Guild, My Tournament, Quests & Pass, Achievements, Marketplace, Prestige, Premium, Transactions, Settings, Server Mgmt, Admin Panel.
 - **i18n bawaan:** default `en`, switch `id` (`/id/*`).
 
 ---
@@ -182,7 +194,7 @@ Tujuan: menjadikan server Discord komunitas gaming **semakin hidup** lewat mini 
 ┌───────────────────────────────────────────────────────────────────────────┐
 │   Web Dashboard  (Next.js 14 + Tailwind + Recharts)   ← Vercel/Cloudflare  │
 │   - Publik:   /  /explore  /games  /leaderboard  /features                 │
-│   - Privat:   /dashboard (16 tab)   via Discord OAuth2                     │
+│   - Privat:   /dashboard (18 tab)   via Discord OAuth2                     │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 

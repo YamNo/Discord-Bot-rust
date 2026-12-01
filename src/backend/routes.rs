@@ -12,6 +12,7 @@ use crate::models::{
     GameCategory, GameId, LeaderboardCategory, Player, RpgClass, SHOP_ITEMS, Tournament,
 };
 use crate::pets::{PET_SPECIES, PetService};
+use crate::premium::{PremiumService, PremiumTier};
 use crate::progression::{
     BattlePassService, EventService, PrestigeService, QuestService,
     events::EVENT_SHOP_ITEMS,
@@ -301,6 +302,7 @@ pub async fn me_overview(
     let quests = QuestService::ensure_user_quests(&state.db, &user.user_id).await?;
     let battle_pass = BattlePassService::get_or_create(&state.db, &user.user_id).await?;
     let recent_tx = state.db.get_economy_transactions(&user.user_id, 20).await?;
+    let premium_tier = PremiumService::active_tier(&state.db, &user.user_id).await;
 
     let activity_chart: Vec<DailyActivityPoint> = sqlx::query_as(
         r#"
@@ -333,6 +335,7 @@ pub async fn me_overview(
         "game_stats": game_stats,
         "recent_transactions": recent_tx,
         "activity_chart": activity_chart,
+        "premium_tier": premium_tier,
     })))
 }
 
@@ -1425,4 +1428,241 @@ pub async fn admin_trigger_backup(
         "total_rows": summary.total_rows,
         "bytes": summary.file_bytes.len(),
     })))
+}
+
+// ============================================================================
+// PREMIUM MEMBERSHIP (PUBLIC TIERS, PLAYER PURCHASES, ADMIN APPROVAL, TOP.GG)
+// ============================================================================
+
+pub async fn public_premium_tiers(
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(serde_json::json!({
+        "tiers": PremiumService::tiers(),
+        "period_days": crate::premium::PREMIUM_PERIOD_SECS / 86_400,
+        "vote_bonus_hours": crate::premium::VOTE_BONUS_SECS / 3_600,
+        "vote_cooldown_hours": crate::premium::VOTE_COOLDOWN_SECS / 3_600,
+        "payment_method": "qris_manual",
+        "merchant": "FAHPS",
+        "nmid": "ID1026576996890",
+        "qris_path": "/assets/qris.png",
+    })))
+}
+
+pub async fn me_premium(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let active = PremiumService::active_tier(&state.db, &user.user_id).await;
+    let entitlement = PremiumService::active_entitlement(&state.db, &user.user_id).await?;
+    let purchases = PremiumService::list_user_purchases(&state.db, &user.user_id, 20).await?;
+    Ok(Json(serde_json::json!({
+        "active_tier": active,
+        "entitlement": entitlement,
+        "purchases": purchases,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct PremiumCreateReq {
+    pub tier: String,
+}
+
+pub async fn me_premium_create(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<PremiumCreateReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let tier = PremiumTier::from_str(&req.tier)
+        .ok_or_else(|| ApiError::bad_request("Rank premium tidak valid (basic/pro/elite)."))?;
+    let purchase = PremiumService::create_purchase(&state.db, &user.user_id, tier).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "purchase": purchase })))
+}
+
+#[derive(Deserialize)]
+pub struct PremiumProofReq {
+    pub purchase_id: i64,
+    pub proof: String,
+}
+
+pub async fn me_premium_submit_proof(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<PremiumProofReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let purchase =
+        PremiumService::submit_proof(&state.db, req.purchase_id, &user.user_id, &req.proof).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "purchase": purchase })))
+}
+
+pub async fn admin_premium_purchases(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pending = PremiumService::list_pending_purchases(&state.db).await?;
+    let (approved,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM premium_purchases WHERE status = 'approved'",
+    )
+    .fetch_one(&state.db.pool)
+    .await?;
+    let (rejected,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM premium_purchases WHERE status = 'rejected'",
+    )
+    .fetch_one(&state.db.pool)
+    .await?;
+    Ok(Json(serde_json::json!({
+        "pending": pending,
+        "pending_count": pending.len(),
+        "approved_count": approved,
+        "rejected_count": rejected,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct PremiumReviewReq {
+    pub note: Option<String>,
+}
+
+pub async fn admin_premium_approve(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(purchase_id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let purchase = PremiumService::approve_purchase(&state.db, purchase_id, &admin.user_id).await?;
+    let _ = state
+        .db
+        .record_audit(
+            &admin.user_id,
+            "admin:premium",
+            "approve_purchase",
+            Some(&format!("id={purchase_id} tier={}", purchase.tier)),
+        )
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true, "purchase": purchase })))
+}
+
+pub async fn admin_premium_reject(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(purchase_id): Path<i64>,
+    Json(req): Json<PremiumReviewReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let purchase = PremiumService::reject_purchase(
+        &state.db,
+        purchase_id,
+        &admin.user_id,
+        req.note.as_deref(),
+    )
+    .await?;
+    let _ = state
+        .db
+        .record_audit(
+            &admin.user_id,
+            "admin:premium",
+            "reject_purchase",
+            Some(&format!("id={purchase_id}")),
+        )
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true, "purchase": purchase })))
+}
+
+#[derive(Deserialize)]
+pub struct TopGgWebhookQuery {
+    #[serde(default)]
+    pub r#type: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct TopGgWebhookBody {
+    #[serde(default)]
+    pub r#type: Option<String>,
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub query: Option<String>,
+}
+
+/// Receives top.gg vote webhooks and grants 1 hour of Basic Premium (once per 12h).
+pub async fn topgg_vote_webhook(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<TopGgWebhookQuery>,
+    Json(body): Json<TopGgWebhookBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let secret = std::env::var("TOPGG_WEBHOOK_SECRET")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| ApiError::service_unavailable("TOPGG_WEBHOOK_SECRET belum dikonfigurasi."))?;
+    let provided = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if provided != secret {
+        return Err(ApiError::unauthorized("top.gg webhook secret tidak cocok."));
+    }
+    let kind = q
+        .r#type
+        .or(body.r#type)
+        .or(body.query)
+        .unwrap_or_else(|| "upvote".to_string());
+    if kind != "upvote" && kind != "test" {
+        return Ok(Json(serde_json::json!({ "ok": true, "ignored": kind })));
+    }
+    let user_id = match body.user {
+        Some(u) if kind == "upvote" => u,
+        _ => {
+            return Ok(Json(serde_json::json!({ "ok": true, "ignored": "no_user" })));
+        }
+    };
+    if state.db.find_player(&user_id).await?.is_none() {
+        state.db.ensure_player(&user_id, &user_id, &user_id, None).await?;
+    }
+    match PremiumService::handle_topgg_vote(&state.db, &user_id).await? {
+        Some(ent) => Ok(Json(serde_json::json!({
+            "ok": true,
+            "granted": true,
+            "tier": ent.tier,
+            "expires_at": ent.expires_at,
+        }))),
+        None => Ok(Json(serde_json::json!({
+            "ok": true,
+            "granted": false,
+            "reason": "cooldown",
+        }))),
+    }
+}
+
+/// Backfills a top.gg vote via the REST API (for users whose webhook was missed).
+pub async fn me_premium_claim_vote(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let bot_id = std::env::var("TOPGG_BOT_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let token = std::env::var("TOPGG_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let (Some(bot_id), Some(token)) = (bot_id, token) else {
+        return Err(ApiError::service_unavailable(
+            "Fitur cek vote top.gg belum dikonfigurasi (TOPGG_BOT_ID / TOPGG_TOKEN).",
+        ));
+    };
+    let client = crate::premium::topgg::TopGgClient::new(bot_id, token, state.http_client.clone());
+    let granted = crate::premium::topgg::backfill_vote(&state.db, &client, &user.user_id)
+        .await
+        .map_err(|e| ApiError::internal(format!("{e}")))?;
+    match granted {
+        Some(ent) => Ok(Json(serde_json::json!({
+            "ok": true,
+            "granted": true,
+            "tier": ent.tier,
+            "expires_at": ent.expires_at,
+        }))),
+        None => Ok(Json(serde_json::json!({
+            "ok": true,
+            "granted": false,
+            "reason": "no_recent_vote_or_cooldown",
+        }))),
+    }
 }

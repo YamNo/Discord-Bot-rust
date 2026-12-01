@@ -2,6 +2,7 @@ use crate::database::Database;
 use crate::economy::EconomyService;
 use crate::leveling::LevelingService;
 use crate::models::{GameId, GameOutcome, GameRewardSummary, VexoraError, VexoraResult};
+use crate::premium::PremiumService;
 use crate::progression::{BattlePassService, QuestService};
 use crate::utils::formatting::{format_coins, generate_room_code, now_unix};
 use crate::utils::theme::{COLOR_BLUE, COLOR_PURPLE, v2_btn, v2_text};
@@ -150,8 +151,11 @@ pub async fn settle_solo(
     };
 
     let (xp_mult, economy_mult) = db.server_reward_multipliers(session.guild_id.as_deref()).await;
-    let scaled_coins = ((final_coins as f64) * economy_mult).round().max(0.0) as i64;
-    let scaled_xp = ((xp as f64) * xp_mult).round().max(0.0) as i64;
+    let (prem_xp_mult, prem_coin_mult) =
+        PremiumService::reward_multipliers(db, &session.owner_id).await;
+    let scaled_coins =
+        ((final_coins as f64) * economy_mult * prem_coin_mult).round().max(0.0) as i64;
+    let scaled_xp = ((xp as f64) * xp_mult * prem_xp_mult).round().max(0.0) as i64;
 
     let summary = LevelingService::record_game_result(
         db,
@@ -274,8 +278,11 @@ pub async fn settle_multiplayer(
             GameOutcome::Loss => (base_x / 3).max(10),
         };
         let sc = scores.get(&p.user_id).copied().unwrap_or(0);
-        let scaled_coins = ((coins as f64) * economy_mult).round().max(0.0) as i64;
-        let scaled_xp = ((xp as f64) * xp_mult).round().max(0.0) as i64;
+        let (prem_xp_mult, prem_coin_mult) =
+            PremiumService::reward_multipliers(db, &p.user_id).await;
+        let scaled_coins =
+            ((coins as f64) * economy_mult * prem_coin_mult).round().max(0.0) as i64;
+        let scaled_xp = ((xp as f64) * xp_mult * prem_xp_mult).round().max(0.0) as i64;
 
         let sum = LevelingService::record_game_result(
             db,

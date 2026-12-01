@@ -981,3 +981,103 @@ pub fn render_prestige_v2(
     )));
     vec![v2_container(COLOR_PURPLE, children)]
 }
+
+pub fn render_premium_tiers_v2(active: Option<&crate::premium::PremiumTierDef>, lang: Lang) -> Vec<Component> {
+    let active_line = match active {
+        Some(t) => format!(
+            "{} **{}** — {}",
+            t.badge,
+            t.name,
+            tr(lang, "active now", "aktif sekarang")
+        ),
+        None => tr(lang, "No active premium rank.", "Belum ada rank premium aktif.").to_string(),
+    };
+    let mut children = vec![
+        v2_text(format!("## 👑 VEXORA Premium Membership\n{active_line}")),
+        v2_divider(),
+    ];
+    for t in crate::premium::PremiumService::tiers() {
+        let perks = t
+            .perks
+            .iter()
+            .map(|p| format!("• {p}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        children.push(v2_text(format!(
+            "{} **{}** — **${:.2}** / 30 {} • `{}`\n{}",
+            t.badge,
+            t.name,
+            t.price_usd_cents as f64 / 100.0,
+            tr(lang, "days", "hari"),
+            t.tier,
+            perks
+        )));
+    }
+    children.push(v2_divider());
+    children.push(v2_text(tr(
+        lang,
+        "Buy via the web dashboard **Premium** tab (QRIS manual payment, admin approval) or vote on **top.gg** for 1 hour of Basic after every vote.",
+        "Beli lewat tab **Premium** di web dashboard (bayar QRIS manual, approve admin) atau vote di **top.gg** untuk 1 jam Basic setiap vote.",
+    )));
+    vec![v2_container(COLOR_GOLD, children)]
+}
+
+pub fn render_premium_status_v2(
+    active: Option<&crate::premium::PremiumTierDef>,
+    entitlement: Option<&crate::premium::PremiumEntitlement>,
+    purchases: &[crate::premium::PremiumPurchase],
+    lang: Lang,
+) -> Vec<Component> {
+    let status_line = match (active, entitlement) {
+        (Some(t), Some(e)) => {
+            let secs = (e.expires_at - now_unix()).max(0);
+            format!(
+                "{} **{}** {} **{}** • {} **{}**",
+                t.badge,
+                t.name,
+                tr(lang, "active for another", "aktif selama"),
+                format_duration_lang(secs, lang),
+                tr(lang, "source", "sumber"),
+                e.source
+            )
+        }
+        _ => tr(lang, "Inactive — unlock bonuses from Basic $2.", "Tidak aktif — buka bonus mulai Basic $2.").to_string(),
+    };
+
+    let invoice_lines = if purchases.is_empty() {
+        tr(lang, "No premium invoices yet.", "Belum ada invoice premium.").to_string()
+    } else {
+        purchases
+            .iter()
+            .take(5)
+            .map(|p| {
+                format!(
+                    "`#{}` **{}** — ${:.2} • `{}`{}",
+                    p.id,
+                    p.tier,
+                    p.amount_usd_cents as f64 / 100.0,
+                    p.status,
+                    p.proof
+                        .as_deref()
+                        .map(|_| format!(" • 🧾 {}", tr(lang, "proof submitted", "bukti terkirim")))
+                        .unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    vec![v2_container(
+        COLOR_GOLD,
+        vec![
+            v2_text(format!("## 👑 Premium Status\n{status_line}")),
+            v2_divider(),
+            v2_text(format!(
+                "**{}:**\n{}",
+                tr(lang, "Recent Invoices", "Invoice Terbaru"),
+                invoice_lines
+            )),
+        ],
+    )]
+}
+

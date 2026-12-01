@@ -458,6 +458,7 @@ pub fn render_profile_card_v2(
     level_rank: Option<i64>,
     unlocked_badges: &[String],
     viewer_is_owner: bool,
+    premium_badge: Option<&str>,
     lang: Lang,
 ) -> Vec<Component> {
     let req_xp = LevelingService::xp_for_next_level(player.level);
@@ -507,7 +508,13 @@ pub fn render_profile_card_v2(
     let mut children = vec![
         v2_section_thumb(
             vec![
-                format!("## 👤 {} • `{badge_title}`", player.display_name),
+                {
+                    let name_line = format!("## 👤 {} • `{badge_title}`", player.display_name);
+                    match premium_badge {
+                        Some(b) => format!("{name_line} {b}"),
+                        None => name_line,
+                    }
+                },
                 format!(
                     "🏅 **Level {}** (Rank {rank_txt})  •  Total XP: **{}**\n{xp_bar}",
                     player.level,

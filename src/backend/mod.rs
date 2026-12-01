@@ -336,6 +336,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/public/guilds", get(routes::public_guilds))
         .route("/api/public/market", get(routes::public_market))
         .route("/api/public/cards/banners", get(routes::public_card_banners))
+        .route("/api/public/premium/tiers", get(routes::public_premium_tiers))
+        .route("/api/webhooks/topgg", post(routes::topgg_vote_webhook))
         // Authenticated Player Dashboard
         .route("/api/me/overview", get(routes::me_overview))
         .route("/api/me/profile", get(routes::me_profile))
@@ -365,6 +367,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/me/prestige/confirm", post(routes::me_prestige_confirm))
         .route("/api/me/settings", get(routes::me_get_settings).put(routes::me_update_settings))
         .route("/api/me/reminders", get(routes::me_get_reminders).put(routes::me_update_reminders))
+        .route("/api/me/premium", get(routes::me_premium))
+        .route("/api/me/premium/create", post(routes::me_premium_create))
+        .route("/api/me/premium/proof", post(routes::me_premium_submit_proof))
+        .route("/api/me/premium/claim-vote", post(routes::me_premium_claim_vote))
         // Marketplace Trading
         .route("/api/market/create", post(routes::market_create))
         .route("/api/market/buy", post(routes::market_buy))
@@ -378,6 +384,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/admin/backup", post(routes::admin_trigger_backup))
         .route("/api/admin/tournaments/{tournament_id}/start", post(routes::admin_start_tournament))
         .route("/api/admin/tournaments/{tournament_id}/cancel", post(routes::admin_cancel_tournament))
+        .route("/api/admin/premium/purchases", get(routes::admin_premium_purchases))
+        .route("/api/admin/premium/{purchase_id}/approve", post(routes::admin_premium_approve))
+        .route("/api/admin/premium/{purchase_id}/reject", post(routes::admin_premium_reject))
         .layer(middleware::from_fn_with_state(state.clone(), api_rate_limit))
         .layer(cors)
         .layer(SetResponseHeaderLayer::if_not_present(

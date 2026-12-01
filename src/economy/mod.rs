@@ -37,7 +37,8 @@ impl EconomyService {
 
         let streak_bonus = ((new_streak - 1) * 60).min(600);
         let level_bonus = (player.level - 1) * 25;
-        let reward = 350 + streak_bonus + level_bonus;
+        let premium_bonus = crate::premium::PremiumService::daily_bonus(db, user_id).await;
+        let reward = 350 + streak_bonus + level_bonus + premium_bonus;
 
         let mut tx = db.pool.begin().await?;
         sqlx::query(
@@ -77,18 +78,20 @@ impl EconomyService {
             title: tr(lang, "Daily Reward Claimed!", "Daily Reward Diklaim!").into(),
             description: match lang {
                 Lang::En => format!(
-                    "🪙 You received **+{} Coins**!\n🔥 Daily Streak: **{} days** (Streak bonus +{}, Level bonus +{})",
+                    "🪙 You received **+{} Coins**!\n🔥 Daily Streak: **{} days** (Streak bonus +{}, Level bonus +{}, Premium bonus +{})",
                     format_coins(reward),
                     new_streak,
                     format_coins(streak_bonus),
-                    format_coins(level_bonus)
+                    format_coins(level_bonus),
+                    format_coins(premium_bonus)
                 ),
                 Lang::Id => format!(
-                    "🪙 Kamu menerima **+{} Coins**!\n🔥 Daily Streak: **{} hari** (Bonus streak +{}, Bonus level +{})",
+                    "🪙 Kamu menerima **+{} Coins**!\n🔥 Daily Streak: **{} hari** (Bonus streak +{}, Bonus level +{}, Bonus premium +{})",
                     format_coins(reward),
                     new_streak,
                     format_coins(streak_bonus),
-                    format_coins(level_bonus)
+                    format_coins(level_bonus),
+                    format_coins(premium_bonus)
                 ),
             },
             amount_delta: reward,

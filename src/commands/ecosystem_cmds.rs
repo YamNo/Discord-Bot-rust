@@ -9,11 +9,12 @@ use crate::models::{
     GameId, Player, RpgClass, RpgZone, VexoraError, VexoraResult,
 };
 use crate::pets::PetService;
+use crate::premium::{PremiumService, PremiumTier};
 use crate::progression::{BattlePassService, EventService, PrestigeService, QuestService};
 use crate::rpg::{RpgBattleManager, RpgService};
 use crate::tournaments::TournamentService;
 use crate::utils::formatting::format_coins;
-use crate::utils::theme::{COLOR_PURPLE, v2_container, v2_response, v2_text};
+use crate::utils::theme::{COLOR_PURPLE, COLOR_SUCCESS, v2_container, v2_response, v2_text};
 use crate::utils::{Lang, tr};
 use twilight_model::{
     application::{
@@ -309,6 +310,28 @@ pub fn build_ecosystem_commands() -> Vec<Command> {
         CommandBuilder::new("prestige", "Sistem Prestige & Leaderboard Prestisius", CommandType::ChatInput)
             .option(SubCommandBuilder::new("profile", "Lihat status Prestige, Title & Bonus Permanen"))
             .option(SubCommandBuilder::new("leaderboard", "Papan peringkat Prestige tertinggi"))
+            .build(),
+
+        CommandBuilder::new(
+            "premium",
+            "Premium membership: Basic $2, Pro $5, Elite $10 (QRIS) + top.gg vote bonus",
+            CommandType::ChatInput,
+        )
+            .option(SubCommandBuilder::new("status", "Lihat status Premium, rank aktif & masa berlaku"))
+            .option(SubCommandBuilder::new("tiers", "Lihat daftar rank Premium & harga"))
+            .option(
+                SubCommandBuilder::new("buy", "Pesan Premium (bayar QRIS, admin approve)")
+                    .option(
+                        StringBuilder::new("tier", "Pilih rank Premium")
+                            .required(true)
+                            .choices([
+                                ("Basic — $2 / 30 hari", "basic"),
+                                ("Pro — $5 / 30 hari", "pro"),
+                                ("Elite — $10 / 30 hari", "elite"),
+                            ]),
+                    ),
+            )
+            .option(SubCommandBuilder::new("invoices", "Lihat invoice Premium milikmu"))
             .build(),
     ]
 }
@@ -1051,6 +1074,73 @@ pub async fn handle_ecosystem_command(
                 v2_response(ecosystem_views::render_prestige_v2(player, &hist, &lb, None, lang))
             }
             _ => return Err(VexoraError::Validation(tr(lang, "Invalid Prestige subcommand.", "Subcommand Prestige tidak valid.").into())),
+        },
+
+        "premium" => match sub {
+            "tiers" => {
+                let active = PremiumService::active_tier(db, actor_id).await;
+                v2_response(ecosystem_views::render_premium_tiers_v2(active.as_ref(), lang))
+            }
+            "status" => {
+                let active = PremiumService::active_tier(db, actor_id).await;
+                let ent = PremiumService::active_entitlement(db, actor_id).await?;
+                let purchases = PremiumService::list_user_purchases(db, actor_id, 5).await?;
+                v2_response(ecosystem_views::render_premium_status_v2(
+                    active.as_ref(),
+                    ent.as_ref(),
+                    &purchases,
+                    lang,
+                ))
+            }
+            "invoices" => {
+                let purchases = PremiumService::list_user_purchases(db, actor_id, 10).await?;
+                let active = PremiumService::active_tier(db, actor_id).await;
+                let ent = PremiumService::active_entitlement(db, actor_id).await?;
+                v2_response(ecosystem_views::render_premium_status_v2(
+                    active.as_ref(),
+                    ent.as_ref(),
+                    &purchases,
+                    lang,
+                ))
+            }
+            "buy" => {
+                let tier_raw = sub_str(opts, "tier").unwrap_or("");
+                let tier = PremiumTier::from_str(tier_raw)
+                    .ok_or_else(|| VexoraError::Validation(tr(lang, "Invalid premium rank.", "Rank premium tidak valid.").into()))?;
+                let purchase = PremiumService::create_purchase(db, actor_id, tier).await?;
+                let (_, web_url) = views::support_urls();
+                let msg = match lang {
+                    Lang::En => format!(
+                        "🧾 Invoice **#{}** created for **{}** (${:.2}).\nPay via QRIS in the web dashboard **Premium** tab, upload your proof, and an admin will approve it.\n\nOpen: {}",
+                        purchase.id,
+                        tier.label(),
+                        purchase.amount_usd_cents as f64 / 100.0,
+                        web_url
+                    ),
+                    Lang::Id => format!(
+                        "🧾 Invoice **#{}** dibuat untuk **{}** (${:.2}).\nBayar via QRIS di tab **Premium** web dashboard, upload bukti, lalu admin akan menyetujui.\n\nBuka: {}",
+                        purchase.id,
+                        tier.label(),
+                        purchase.amount_usd_cents as f64 / 100.0,
+                        web_url
+                    ),
+                };
+                let purchases = PremiumService::list_user_purchases(db, actor_id, 5).await?;
+                let ent = PremiumService::active_entitlement(db, actor_id).await?;
+                let active = PremiumService::active_tier(db, actor_id).await;
+                let mut comps = ecosystem_views::render_premium_status_v2(
+                    active.as_ref(),
+                    ent.as_ref(),
+                    &purchases,
+                    lang,
+                );
+                comps.push(v2_container(COLOR_SUCCESS, vec![v2_text(msg)]));
+                v2_response(comps)
+            }
+            _ => {
+                let active = PremiumService::active_tier(db, actor_id).await;
+                v2_response(ecosystem_views::render_premium_tiers_v2(active.as_ref(), lang))
+            }
         },
 
         _ => return Ok(None),

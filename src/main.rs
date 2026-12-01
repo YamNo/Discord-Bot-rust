@@ -152,12 +152,35 @@ async fn main() -> anyhow::Result<()> {
         info!(interval_hours = backup_interval_hours, "Weekly DB JSON backup scheduler armed.");
         vexora_bot::systems::backup::spawn_weekly_backup_scheduler(
             db.clone(),
-            http_client,
+            http_client.clone(),
             webhook_url,
             backup_interval_hours * 3600,
         );
     } else {
         warn!("DB_BACKUP_WEBHOOK_URL not configured; weekly webhook backup disabled.");
+    }
+
+    let topgg_bot_id = env::var("TOPGG_BOT_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string());
+    let topgg_token = env::var("TOPGG_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    if let (Some(bot_id), Some(token)) = (topgg_bot_id, topgg_token) {
+        let client = vexora_bot::premium::topgg::TopGgClient::new(
+            bot_id,
+            token.clone(),
+            http_client.clone(),
+        );
+        info!("top.gg autoposter armed (every 30 minutes).");
+        vexora_bot::premium::topgg::spawn_topgg_autoposter(
+            http_client.clone(),
+            token,
+            client,
+        );
+    } else {
+        warn!("TOPGG_BOT_ID/TOPGG_TOKEN not configured; top.gg autoposter disabled.");
     }
 
     vexora_bot::systems::reminders::log_startup(900);

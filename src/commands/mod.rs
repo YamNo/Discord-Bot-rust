@@ -443,11 +443,15 @@ pub async fn handle_slash_command(
                         .map(|a| a.badge.to_string())
                 })
                 .collect();
+            let premium_badge = crate::premium::PremiumService::active_tier(db, &tid)
+                .await
+                .map(|t| t.badge);
             Ok(v2_response(views::render_profile_card_v2(
                 &tp,
                 rank,
                 &badges,
                 tid == actor_id,
+                premium_badge.as_deref(),
                 lang,
             )))
         }

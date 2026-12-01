@@ -66,6 +66,7 @@ async fn test_all_11_commands_registered_and_valid() {
         "achievement",
         "prestige",
         "reminder",
+        "premium",
     ];
     assert_eq!(cmds.len(), expected.len());
     for name in expected {
@@ -361,7 +362,7 @@ async fn test_multiplayer_lobby_matchmaking_and_ui_views() {
     for lang in [Lang::En, Lang::Id] {
         validate_v2(&views::render_main_menu_v2(&p1, lang), true).unwrap();
         validate_v2(&views::render_games_launcher_v2(None, lang), true).unwrap();
-        validate_v2(&views::render_profile_card_v2(&p1, Some(1), &["🏅".into()], true, lang), true).unwrap();
+        validate_v2(&views::render_profile_card_v2(&p1, Some(1), &["🏅".into()], true, Some("💎 Pro"), lang), true).unwrap();
         let lb = db.get_leaderboard(LeaderboardCategory::Richest, 10, 0).await.unwrap();
         validate_v2(&views::render_leaderboard_v2(LeaderboardCategory::Richest, &lb, 0, 1, Some(1), lang), true).unwrap();
         validate_v2(&views::render_balance_v2(&p1, 0, 0, 0, None, lang), true).unwrap();
@@ -1292,7 +1293,7 @@ async fn test_no_duplicate_custom_ids_across_all_views_and_games() {
     assert_unique_v2("games_launcher", &views::render_games_launcher_v2(None, Lang::En));
     assert_unique_v2(
         "profile_card",
-        &views::render_profile_card_v2(&player, Some(1), &[], true, Lang::En),
+        &views::render_profile_card_v2(&player, Some(1), &[], true, None, Lang::En),
     );
     assert_unique_v2(
         "leaderboard_single_page",
@@ -1434,4 +1435,104 @@ async fn test_weekly_database_json_backup_export() {
     let body_str = String::from_utf8_lossy(&body);
     assert!(body_str.contains("vexora_database_backup_"));
     assert!(body_str.contains("payload_json"));
+}
+
+#[tokio::test]
+async fn test_premium_purchase_approval_grants_entitlement() {
+    let db = setup_test_db().await;
+    db.ensure_player("prem_user", "prem", "Premium User", None).await.unwrap();
+
+    let purchase = vexora_bot::premium::PremiumService::create_purchase(
+        &db,
+        "prem_user",
+        vexora_bot::premium::PremiumTier::Pro,
+    )
+    .await
+    .unwrap();
+    assert_eq!(purchase.status, "pending_payment");
+    assert_eq!(purchase.amount_usd_cents, 500);
+
+    let dup = vexora_bot::premium::PremiumService::create_purchase(
+        &db,
+        "prem_user",
+        vexora_bot::premium::PremiumTier::Pro,
+    )
+    .await;
+    assert!(dup.is_err(), "duplicate open invoice for the same tier must be rejected");
+
+    let submitted = vexora_bot::premium::PremiumService::submit_proof(
+        &db,
+        purchase.id,
+        "prem_user",
+        "QRIS-REF-123",
+    )
+    .await
+    .unwrap();
+    assert_eq!(submitted.status, "submitted");
+
+    let approved = vexora_bot::premium::PremiumService::approve_purchase(&db, purchase.id, "admin_1")
+        .await
+        .unwrap();
+    assert_eq!(approved.status, "approved");
+
+    let twice = vexora_bot::premium::PremiumService::approve_purchase(&db, purchase.id, "admin_1").await;
+    assert!(twice.is_err(), "approving twice must be rejected");
+
+    let active = vexora_bot::premium::PremiumService::active_tier(&db, "prem_user").await;
+    assert_eq!(active.map(|t| t.tier), Some("pro"));
+
+    let (xp_mult, coin_mult) =
+        vexora_bot::premium::PremiumService::reward_multipliers(&db, "prem_user").await;
+    assert!((xp_mult - 1.25).abs() < f64::EPSILON);
+    assert!((coin_mult - 1.25).abs() < f64::EPSILON);
+    assert_eq!(
+        vexora_bot::premium::PremiumService::daily_bonus(&db, "prem_user").await,
+        1_500
+    );
+}
+
+#[tokio::test]
+async fn test_topgg_vote_bonus_and_cooldown() {
+    let db = setup_test_db().await;
+    db.ensure_player("vote_user", "voter", "Voter", None).await.unwrap();
+
+    let granted = vexora_bot::premium::PremiumService::handle_topgg_vote(&db, "vote_user")
+        .await
+        .unwrap();
+    let ent = granted.expect("first vote should grant Basic premium");
+    assert_eq!(ent.tier, "basic");
+    assert_eq!(ent.source, "vote");
+    assert!(ent.expires_at - ent.starts_at <= vexora_bot::premium::VOTE_BONUS_SECS);
+
+    let again = vexora_bot::premium::PremiumService::handle_topgg_vote(&db, "vote_user")
+        .await
+        .unwrap();
+    assert!(again.is_none(), "second vote inside cooldown must not grant premium");
+}
+
+#[tokio::test]
+async fn test_premium_daily_bonus_applies_to_claim() {
+    let db = setup_test_db().await;
+    db.ensure_player("daily_prem", "dp", "Daily Premium", None).await.unwrap();
+
+    let base = EconomyService::claim_daily(&db, "daily_prem").await.unwrap();
+    let base_reward = base.amount_delta;
+
+    vexora_bot::premium::PremiumService::grant_tier(
+        &db,
+        "daily_prem",
+        vexora_bot::premium::PremiumTier::Elite,
+        "admin_gift",
+        vexora_bot::premium::PREMIUM_PERIOD_SECS,
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("DELETE FROM cooldowns WHERE user_id = ? AND action_key = 'daily'")
+        .bind("daily_prem")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let boosted = EconomyService::claim_daily(&db, "daily_prem").await.unwrap();
+    assert_eq!(boosted.amount_delta - base_reward, 3_000);
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { apiFetch, formatNumber, formatRelativeTime } from "@/lib/api";
+import { API_BASE, apiFetch, formatNumber, formatRelativeTime } from "@/lib/api";
 
 export function PetsPanel({
   data,
@@ -340,6 +340,304 @@ export function CardsMarketPanels({
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+const TIER_STYLES: Record<string, string> = {
+  basic: "from-sky-500/20 to-cyan-500/10 border-sky-400/40 text-sky-200",
+  pro: "from-purple-500/20 to-indigo-500/10 border-purple-400/40 text-purple-200",
+  elite: "from-amber-500/20 to-rose-500/10 border-amber-400/40 text-amber-200",
+};
+
+const TIER_ICONS: Record<string, string> = { basic: "⭐", pro: "💎", elite: "👑" };
+
+export function PremiumPanel({
+  data,
+  tiers,
+  onRefresh,
+  notify,
+  lang,
+}: {
+  data: any;
+  tiers: any;
+  onRefresh: () => void;
+  notify: (ok: boolean, text: string) => void;
+  lang: string;
+}) {
+  const id = lang === "id";
+  const [proof, setProof] = useState("");
+  const active = data?.active_tier;
+  const entitlement = data?.entitlement;
+  const purchases: any[] = data?.purchases || [];
+  const tierDefs: any[] = tiers?.tiers || [];
+
+  const createInvoice = async (tier: string) => {
+    try {
+      const r = await apiFetch("/api/me/premium/create", {
+        method: "POST",
+        body: JSON.stringify({ tier }),
+      });
+      notify(true, id ? `Invoice #${r.purchase.id} dibuat. Scan QRIS lalu upload bukti.` : `Invoice #${r.purchase.id} created. Scan QRIS then upload proof.`);
+      onRefresh();
+    } catch (e: any) {
+      notify(false, e.message);
+    }
+  };
+
+  const submitProof = async (purchaseId: number) => {
+    try {
+      await apiFetch("/api/me/premium/proof", {
+        method: "POST",
+        body: JSON.stringify({ purchase_id: purchaseId, proof }),
+      });
+      notify(true, id ? "Bukti pembayaran terkirim. Menunggu approve admin." : "Payment proof submitted. Waiting for admin approval.");
+      setProof("");
+      onRefresh();
+    } catch (e: any) {
+      notify(false, e.message);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="glass-panel rounded-2xl p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-lg font-bold text-white">{id ? "👑 Langganan Premium" : "👑 Premium Membership"}</h3>
+            <p className="text-xs text-slate-400">
+              {id
+                ? "Bonus XP & Coin permanen, bonus /daily lebih besar, dan badge eksklusif. Bayar via QRIS, admin approve."
+                : "Permanent XP & Coin bonuses, bigger /daily payouts, and an exclusive badge. Pay via QRIS, admin approves."}
+            </p>
+          </div>
+          {active && entitlement && (
+            <span className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-1.5 text-xs font-bold text-amber-200">
+              {TIER_ICONS[active.tier] || "👑"} {active.name} • {id ? "aktif" : "active"} •{" "}
+              {formatRelativeTime(entitlement.expires_at)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-3">
+        {tierDefs.map((t: any) => {
+          const isActive = active?.tier === t.tier;
+          return (
+            <div
+              key={t.tier}
+              className={`glass-panel rounded-2xl border p-5 ${TIER_STYLES[t.tier] || "border-purple-400/40"} ${
+                isActive ? "shadow-neon" : ""
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <h4 className="text-base font-black text-white">
+                  {TIER_ICONS[t.tier]} {t.name}
+                </h4>
+                {isActive && (
+                  <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase">ACTIVE</span>
+                )}
+              </div>
+              <p className="mt-2 text-2xl font-black text-white">
+                ${(t.price_usd_cents / 100).toFixed(2)}
+                <span className="ml-1 text-xs font-semibold text-slate-400">/ 30 {id ? "hari" : "days"}</span>
+              </p>
+              <ul className="mt-3 space-y-1 text-xs text-slate-300">
+                {(t.perks || []).map((p: string, i: number) => (
+                  <li key={i}>• {p}</li>
+                ))}
+              </ul>
+              <button
+                onClick={() => createInvoice(t.tier)}
+                className="mt-4 w-full rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 px-4 py-2 text-xs font-bold text-white hover:brightness-110"
+              >
+                {id ? "Beli via QRIS" : "Buy with QRIS"}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="glass-panel rounded-2xl p-5">
+          <h4 className="text-sm font-bold text-white">QRIS {id ? "Pembayaran Manual" : "Manual Payment"}</h4>
+          <p className="mt-1 text-xs text-slate-400">
+            {id
+              ? "Scan QRIS, lalu tempel ID/referensi transaksi di invoice yang kamu buat."
+              : "Scan the QRIS, then paste the transaction reference into your invoice."}
+          </p>
+          <img
+            src={`${API_BASE}/assets/qris.png`}
+            alt="QRIS"
+            className="mt-3 mx-auto h-44 w-44 rounded-xl border border-purple-400/30 object-contain bg-white/5"
+          />
+          <p className="mt-2 text-center text-[11px] text-slate-400">Merchant FAHPS • NMID ID1026576996890</p>
+        </div>
+
+        <div className="glass-panel rounded-2xl p-5 space-y-3">
+          <h4 className="text-sm font-bold text-white">{id ? "Invoice Saya" : "My Invoices"}</h4>
+          {purchases.length === 0 && (
+            <p className="text-xs text-slate-400">{id ? "Belum ada invoice premium." : "No premium invoices yet."}</p>
+          )}
+          <div className="space-y-2 max-h-72 overflow-y-auto">
+            {purchases.map((p: any) => (
+              <div key={p.id} className="rounded-xl border border-purple-500/20 bg-black/40 p-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <b className="text-white">#{p.id} {TIER_ICONS[p.tier]} {p.tier}</b>
+                  <span className="text-amber-300">${(p.amount_usd_cents / 100).toFixed(2)}</span>
+                </div>
+                <p className="mt-1 text-slate-400">
+                  {id ? "Status" : "Status"}: <b className="text-purple-200">{p.status}</b>
+                </p>
+                {(p.status === "pending_payment" || p.status === "submitted") && (
+                  <div className="mt-2 flex flex-col gap-2">
+                    <input
+                      value={proof}
+                      onChange={(e) => setProof(e.target.value)}
+                      placeholder={id ? "Referensi / ID transaksi QRIS" : "QRIS transaction reference / ID"}
+                      className="rounded-lg border border-purple-500/30 bg-black/50 px-2.5 py-1.5 text-xs text-white"
+                    />
+                    <button
+                      onClick={() => submitProof(p.id)}
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white"
+                    >
+                      {p.status === "submitted" ? (id ? "Perbarui Bukti" : "Update Proof") : id ? "Kirim Bukti" : "Submit Proof"}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="glass-panel rounded-2xl p-5 text-xs text-slate-300">
+        <b className="text-white">top.gg {id ? "Vote Bonus" : "Vote Bonus"}</b>
+        <p className="mt-1">
+          {id
+            ? "Vote bot di top.gg untuk mendapat Premium Basic gratis selama 1 jam. Maksimal dihitung sekali per 12 jam."
+            : "Vote for the bot on top.gg to get 1 hour of free Basic Premium. Counted at most once every 12 hours."}
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <a
+            href="https://top.gg/bot/1576247127825326092/vote"
+            target="_blank"
+            rel="noreferrer"
+            className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white"
+          >
+            🗳️ {id ? "Vote di top.gg" : "Vote on top.gg"}
+          </a>
+          <button
+            onClick={async () => {
+              try {
+                const r = await apiFetch("/api/me/premium/claim-vote", { method: "POST" });
+                if (r.granted) {
+                  notify(true, id ? "Vote terdeteksi! Premium Basic 1 jam aktif." : "Vote detected! Basic Premium active for 1 hour.");
+                  onRefresh();
+                } else {
+                  notify(false, id ? "Belum ada vote terbaru (atau masih cooldown 12 jam)." : "No recent vote found (or 12h cooldown).");
+                }
+              } catch (e: any) {
+                notify(false, e.message);
+              }
+            }}
+            className="rounded-xl border border-purple-500/40 px-4 py-2 text-xs font-bold text-purple-200"
+          >
+            ✅ {id ? "Cek Vote Saya" : "Check My Vote"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function AdminPremiumPanel({
+  notify,
+}: {
+  notify: (ok: boolean, text: string) => void;
+}) {
+  const [data, setData] = useState<any>(null);
+  const [note, setNote] = useState("");
+
+  const load = async () => {
+    try {
+      setData(await apiFetch("/api/admin/premium/purchases"));
+    } catch (e: any) {
+      notify(false, e.message);
+    }
+  };
+
+  const review = async (purchaseId: number, action: "approve" | "reject") => {
+    try {
+      await apiFetch(`/api/admin/premium/${purchaseId}/${action}`, {
+        method: "POST",
+        body: JSON.stringify({ note }),
+      });
+      notify(true, action === "approve" ? `Invoice #${purchaseId} disetujui!` : `Invoice #${purchaseId} ditolak.`);
+      setNote("");
+      load();
+    } catch (e: any) {
+      notify(false, e.message);
+    }
+  };
+
+  return (
+    <div className="glass-panel rounded-2xl p-6 space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h3 className="text-lg font-bold text-white">Premium Invoice Review</h3>
+          <p className="text-xs text-slate-400">Approve pembayaran QRIS manual untuk mengaktifkan premium 30 hari.</p>
+        </div>
+        <button onClick={load} className="rounded-xl bg-purple-600 px-4 py-2 text-xs font-bold text-white">
+          Load Invoices
+        </button>
+      </div>
+
+      {data && (
+        <>
+          <div className="grid grid-cols-3 gap-3 text-xs">
+            <div className="rounded-xl bg-black/40 p-3">Pending: <b className="text-amber-300">{data.pending_count}</b></div>
+            <div className="rounded-xl bg-black/40 p-3">Approved: <b className="text-emerald-300">{data.approved_count}</b></div>
+            <div className="rounded-xl bg-black/40 p-3">Rejected: <b className="text-rose-300">{data.rejected_count}</b></div>
+          </div>
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Catatan admin untuk reject (opsional)"
+            className="w-full rounded-xl border border-purple-500/30 bg-black/40 px-3 py-2 text-xs text-white"
+          />
+          <div className="space-y-2 max-h-96 overflow-y-auto">
+            {(data.pending || []).length === 0 && (
+              <p className="text-xs text-slate-400">Tidak ada invoice premium yang menunggu review.</p>
+            )}
+            {(data.pending || []).map((p: any) => (
+              <div key={p.id} className="rounded-xl border border-purple-500/20 bg-black/40 p-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <b className="text-white">#{p.id} • {TIER_ICONS[p.tier]} {p.tier} • user {p.user_id}</b>
+                  <span className="text-amber-300">${(p.amount_usd_cents / 100).toFixed(2)}</span>
+                </div>
+                <p className="mt-1 text-slate-400">
+                  Status: <b className="text-purple-200">{p.status}</b> • Proof: {p.proof || "-"}
+                </p>
+                <div className="mt-2 flex gap-2">
+                  <button
+                    onClick={() => review(p.id, "approve")}
+                    className="rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white"
+                  >
+                    Approve
+                  </button>
+                  <button
+                    onClick={() => review(p.id, "reject")}
+                    className="rounded-lg bg-rose-600 px-3 py-1.5 font-bold text-white"
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

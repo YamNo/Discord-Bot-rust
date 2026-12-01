@@ -6,7 +6,7 @@ import { useI18n } from "@/lib/i18n";
 import { useRealtime, type RealtimePacket } from "@/hooks/useRealtime";
 import { EconomyActivityChart, GameStatsBarChart } from "@/components/Charts";
 import { ActionNotice, GuildPanel, ServerAdminPanels } from "@/components/DashboardPanels";
-import { CardsMarketPanels, PetsPanel, RpgPanel } from "@/components/DashboardExtraPanels";
+import { CardsMarketPanels, PetsPanel, PremiumPanel, AdminPremiumPanel, RpgPanel } from "@/components/DashboardExtraPanels";
 
 const TAB_IDS = [
   "overview",
@@ -22,6 +22,7 @@ const TAB_IDS = [
   "achievements",
   "market",
   "prestige",
+  "premium",
   "transactions",
   "settings",
   "server",
@@ -55,7 +56,7 @@ export default function DashboardPage() {
   const loadTabData = useCallback(async () => {
     if (!auth?.authenticated) return;
     try {
-      const [ov, prof, econ, inv, chars, pets, cards, guild, tourn, quests, bp, ach, mkt, pres, txs, set] =
+      const [ov, prof, econ, inv, chars, pets, cards, guild, tourn, quests, bp, ach, mkt, pres, txs, set, prem, premTiers] =
         await Promise.all([
           apiFetch("/api/me/overview"),
           apiFetch("/api/me/profile"),
@@ -73,8 +74,10 @@ export default function DashboardPage() {
           apiFetch("/api/me/prestige"),
           apiFetch("/api/me/transactions"),
           apiFetch("/api/me/settings"),
+          apiFetch("/api/me/premium"),
+          apiFetch("/api/public/premium/tiers"),
         ]);
-      setData({ ov, prof, econ, inv, chars, pets, cards, guild, tourn, quests, bp, ach, mkt, pres, txs, set });
+      setData({ ov, prof, econ, inv, chars, pets, cards, guild, tourn, quests, bp, ach, mkt, pres, txs, set, prem, premTiers });
       if (set?.settings) {
         setBio(set.settings.bio || "");
         setThemeAccent(set.settings.theme_accent || "neon-purple");
@@ -617,8 +620,17 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {tab === "premium" && (
+        <PremiumPanel data={data.prem} tiers={data.premTiers} onRefresh={loadTabData} notify={notify} lang={lang} />
+      )}
+
       {tab === "server" && <ServerAdminPanels mode="server" auth={auth} notify={notify} />}
-      {tab === "admin" && auth.is_admin && <ServerAdminPanels mode="admin" auth={auth} notify={notify} />}
+      {tab === "admin" && auth.is_admin && (
+        <div className="space-y-6">
+          <ServerAdminPanels mode="admin" auth={auth} notify={notify} />
+          <AdminPremiumPanel notify={notify} />
+        </div>
+      )}
     </div>
   );
 }

@@ -12,6 +12,7 @@ pub mod marketplace;
 pub mod models;
 pub mod notifications;
 pub mod pets;
+pub mod premium;
 pub mod progression;
 pub mod rpg;
 pub mod systems;
