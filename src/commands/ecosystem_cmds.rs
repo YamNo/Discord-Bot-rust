@@ -333,6 +333,13 @@ pub fn build_ecosystem_commands() -> Vec<Command> {
             )
             .option(SubCommandBuilder::new("invoices", "Lihat invoice Premium milikmu"))
             .build(),
+
+        CommandBuilder::new(
+            "vote",
+            "Vote for VEXORA on top.gg and claim 1 hour of free Basic Premium",
+            CommandType::ChatInput,
+        )
+            .build(),
     ]
 }
 
@@ -1141,6 +1148,11 @@ pub async fn handle_ecosystem_command(
                 let active = PremiumService::active_tier(db, actor_id).await;
                 v2_response(ecosystem_views::render_premium_tiers_v2(active.as_ref(), lang))
             }
+        },
+
+        "vote" => {
+            let active = PremiumService::active_tier(db, actor_id).await;
+            v2_response(ecosystem_views::render_vote_v2(active.as_ref(), None, lang))
         },
 
         _ => return Ok(None),

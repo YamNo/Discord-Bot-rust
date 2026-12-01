@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { apiFetch, formatNumber } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { useRealtime } from "@/hooks/useRealtime";
 import {
   Coins,
   Crown,
@@ -37,7 +36,6 @@ export default function HomePage() {
   const { t } = useI18n();
   const [stats, setStats] = useState<PublicStats | null>(null);
   const [eventData, setEventData] = useState<any>(null);
-  const { connected, events } = useRealtime();
 
   useEffect(() => {
     apiFetch<PublicStats>("/api/public/stats").then(setStats).catch(() => null);
@@ -62,11 +60,7 @@ export default function HomePage() {
         <div className="grid items-center gap-8 lg:grid-cols-12">
           <div className="lg:col-span-7">
             <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-purple-500/40 bg-purple-950/60 px-3.5 py-1 text-xs font-semibold text-purple-200">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  connected ? "bg-emerald-400 animate-pulse" : "bg-amber-400"
-                }`}
-              />
+              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
               {t.home.badge}
             </div>
             <h1 className="text-4xl font-black tracking-tight sm:text-5xl lg:text-6xl">
@@ -213,32 +207,6 @@ export default function HomePage() {
               <p className="mt-2 text-sm leading-relaxed text-slate-300">{mod.desc}</p>
             </div>
           ))}
-        </div>
-      </section>
-
-      <section className="mt-10 glass-panel rounded-2xl p-6">
-        <div className="flex items-center justify-between">
-          <h3 className="text-base font-bold text-white">{t.home.wsTitle}</h3>
-          <span className="text-xs text-slate-400">
-            {connected ? t.home.wsConnected : t.home.wsReconnecting}
-          </span>
-        </div>
-        <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {events.length === 0 ? (
-            <p className="text-xs text-slate-400">{t.home.wsEmpty}</p>
-          ) : (
-            events.slice(0, 6).map((ev, i) => (
-              <div
-                key={i}
-                className="rounded-xl border border-purple-500/20 bg-black/40 px-3 py-2 text-xs text-slate-300"
-              >
-                <span className="font-bold text-purple-300">{ev.type}</span>{" "}
-                <span className="text-slate-400">
-                  {ev.payload ? JSON.stringify(ev.payload).slice(0, 64) : ""}
-                </span>
-              </div>
-            ))
-          )}
         </div>
       </section>
     </div>

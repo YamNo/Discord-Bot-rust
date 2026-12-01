@@ -6,6 +6,7 @@ use crate::handlers::BotContext;
 use crate::marketplace::MarketplaceService;
 use crate::models::{Player, RpgZone, VexoraError, VexoraResult};
 use crate::pets::PetService;
+use crate::premium::{PremiumService, topgg::TopGgClient};
 use crate::progression::{BattlePassService, EventService, PrestigeService, QuestService};
 use crate::rpg::RpgService;
 use crate::tournaments::TournamentService;
@@ -16,6 +17,29 @@ use twilight_model::{
     application::interaction::{Interaction, message_component::MessageComponentInteractionData},
     channel::message::component::TextInputStyle,
 };
+
+/// Returns `None` when top.gg REST credentials are absent, `Some(Ok(true/false))` with the grant
+/// result, or `Some(Err(message))` when the API call failed.
+async fn claim_topgg_vote(
+    ctx: &BotContext,
+    user_id: &str,
+) -> Option<Result<bool, String>> {
+    let bot_id = std::env::var("TOPGG_BOT_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let token = std::env::var("TOPGG_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let (Some(bot_id), Some(token)) = (bot_id, token) else {
+        return None;
+    };
+    let client = TopGgClient::new(bot_id, token, reqwest::Client::new());
+    match crate::premium::topgg::backfill_vote(&ctx.db, &client, user_id).await {
+        Ok(Some(_)) => Some(Ok(true)),
+        Ok(None) => Some(Ok(false)),
+        Err(e) => Some(Err(format!("⚠️ {e}"))),
+    }
+}
 
 pub async fn handle_eco_component(
     ctx: &BotContext,
@@ -28,6 +52,38 @@ pub async fn handle_eco_component(
     let cid = data.custom_id.as_str();
     if !cid.starts_with("eco:") {
         return Ok(false);
+    }
+
+    // Vote bonus: eco:vote:check
+    if cid == "eco:vote:check" {
+        let notice = match claim_topgg_vote(&ctx, user_id).await {
+            Some(Ok(true)) => tr(
+                lang,
+                "✅ Vote detected! Basic Premium active for 1 hour.",
+                "✅ Vote terdeteksi! Basic Premium aktif 1 jam.",
+            )
+            .to_string(),
+            Some(Ok(false)) => tr(
+                lang,
+                "No recent vote found (or you are still on the 12-hour cooldown).",
+                "Belum ada vote terbaru (atau masih cooldown 12 jam).",
+            )
+            .to_string(),
+            Some(Err(msg)) => msg,
+            None => tr(
+                lang,
+                "top.gg vote checking is not configured (TOPGG_BOT_ID / TOPGG_TOKEN).",
+                "Cek vote top.gg belum dikonfigurasi (TOPGG_BOT_ID / TOPGG_TOKEN).",
+            )
+            .to_string(),
+        };
+        let active = PremiumService::active_tier(&ctx.db, user_id).await;
+        ctx.respond(
+            interaction,
+            &v2_update(ecosystem_views::render_vote_v2(active.as_ref(), Some(&notice), lang)),
+        )
+        .await;
+        return Ok(true);
     }
 
     // RPG Turn-Based Battle Buttons: eco:rpgb:<battle_id>:<action>

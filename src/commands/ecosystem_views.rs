@@ -12,7 +12,7 @@ use crate::utils::formatting::{format_coins, mini_progress_bar, xp_progress_bar}
 use crate::utils::{Lang, format_duration_lang, now_unix, tr};
 use crate::utils::theme::{
     COLOR_BLUE, COLOR_CYAN, COLOR_DANGER, COLOR_GOLD, COLOR_PURPLE, COLOR_SUCCESS, v2_action_row,
-    v2_btn, v2_container, v2_divider, v2_raw_btn, v2_section_btn, v2_select_option,
+    v2_btn, v2_container, v2_divider, v2_link_btn, v2_raw_btn, v2_section_btn, v2_select_option,
     v2_select_text, v2_text,
 };
 use twilight_model::channel::message::component::{ButtonStyle, Component};
@@ -982,7 +982,61 @@ pub fn render_prestige_v2(
     vec![v2_container(COLOR_PURPLE, children)]
 }
 
-pub fn render_premium_tiers_v2(active: Option<&crate::premium::PremiumTierDef>, lang: Lang) -> Vec<Component> {
+pub fn topgg_vote_url() -> String {
+    let bot_id = std::env::var("TOPGG_BOT_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "1576247127825326092".to_string());
+    format!("https://top.gg/bot/{}/vote", bot_id.trim())
+}
+
+pub fn render_vote_v2(
+    active: Option<&crate::premium::PremiumTierDef>,
+    notice: Option<&str>,
+    lang: Lang,
+) -> Vec<Component> {
+    let status = match active {
+        Some(t) => format!(
+            "{} **{}** — {}",
+            t.badge,
+            t.name,
+            tr(lang, "premium active now", "premium aktif sekarang")
+        ),
+        None => tr(lang, "No active premium right now.", "Belum ada premium aktif saat ini.").to_string(),
+    };
+    let mut children = vec![
+        v2_text(format!(
+            "## 🗳️ {} VEXORA\n{}\n\n{}",
+            tr(lang, "Vote for", "Vote untuk"),
+            status,
+            tr(
+                lang,
+                "Every vote on top.gg grants **1 hour of Basic Premium** instantly (checked at most once per 12 hours).",
+                "Setiap vote di top.gg memberi **Basic Premium 1 jam** secara instan (dihitung maksimal sekali per 12 jam).",
+            )
+        )),
+        v2_divider(),
+    ];
+    if let Some(n) = notice {
+        children.push(v2_text(n.to_string()));
+        children.push(v2_divider());
+    }
+    children.push(v2_action_row(vec![
+        v2_link_btn(topgg_vote_url(), tr(lang, "Open top.gg Vote Page", "Buka Halaman Vote top.gg"), Some("🗳️")),
+        v2_btn(
+            "eco:vote:check",
+            tr(lang, "✅ Check My Vote", "✅ Cek Vote Saya"),
+            ButtonStyle::Success,
+            false,
+        ),
+    ]));
+    vec![v2_container(COLOR_GOLD, children)]
+}
+
+pub fn render_premium_tiers_v2(
+    active: Option<&crate::premium::PremiumTierDef>,
+    lang: Lang,
+) -> Vec<Component> {
     let active_line = match active {
         Some(t) => format!(
             "{} **{}** — {}",

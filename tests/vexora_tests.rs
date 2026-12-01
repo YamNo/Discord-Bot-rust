@@ -67,6 +67,7 @@ async fn test_all_11_commands_registered_and_valid() {
         "prestige",
         "reminder",
         "premium",
+        "vote",
     ];
     assert_eq!(cmds.len(), expected.len());
     for name in expected {
@@ -1435,6 +1436,18 @@ async fn test_weekly_database_json_backup_export() {
     let body_str = String::from_utf8_lossy(&body);
     assert!(body_str.contains("vexora_database_backup_"));
     assert!(body_str.contains("payload_json"));
+}
+
+#[test]
+fn test_vote_and_premium_views_are_valid_v2() {
+    for lang in [Lang::En, Lang::Id] {
+        validate_v2(&ecosystem_views::render_vote_v2(None, Some("notice"), lang), true).unwrap();
+        validate_v2(&ecosystem_views::render_premium_tiers_v2(None, lang), true).unwrap();
+    }
+    let cmds = build_commands();
+    for name in ["vote", "premium"] {
+        assert!(cmds.iter().any(|c| c.name == name), "Missing command /{name}");
+    }
 }
 
 #[test]
