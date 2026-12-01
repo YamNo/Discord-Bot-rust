@@ -1437,6 +1437,19 @@ async fn test_weekly_database_json_backup_export() {
     assert!(body_str.contains("payload_json"));
 }
 
+#[test]
+fn test_topgg_and_discord_auth_headers_are_distinct() {
+    // Regression: the Discord guild counter must use "Bot <token>", never the top.gg Bearer token.
+    let discord = vexora_bot::premium::topgg::discord_auth_header("discord_bot_token");
+    let topgg = vexora_bot::premium::topgg::topgg_auth_header("top_app_token");
+    assert_eq!(discord, "Bot discord_bot_token");
+    assert_eq!(topgg, "Bearer top_app_token");
+    assert!(discord.starts_with("Bot "));
+    assert!(topgg.starts_with("Bearer "));
+    assert!(!discord.contains("top_app_"));
+    assert!(!topgg.starts_with("Bot "));
+}
+
 #[tokio::test]
 async fn test_premium_purchase_approval_grants_entitlement() {
     let db = setup_test_db().await;

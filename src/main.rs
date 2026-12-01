@@ -167,16 +167,16 @@ async fn main() -> anyhow::Result<()> {
     let topgg_token = env::var("TOPGG_TOKEN")
         .ok()
         .filter(|s| !s.trim().is_empty());
-    if let (Some(bot_id), Some(token)) = (topgg_bot_id, topgg_token) {
+    if let (Some(bot_id), Some(topgg_token)) = (topgg_bot_id, topgg_token) {
         let client = vexora_bot::premium::topgg::TopGgClient::new(
             bot_id,
-            token.clone(),
+            topgg_token,
             http_client.clone(),
         );
         info!("top.gg autoposter armed (every 30 minutes).");
         vexora_bot::premium::topgg::spawn_topgg_autoposter(
             http_client.clone(),
-            token,
+            token.clone(),
             client,
         );
     } else {

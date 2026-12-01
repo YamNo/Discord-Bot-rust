@@ -30,7 +30,10 @@ impl TopGgClient {
         let resp = self
             .http
             .post(&url)
-            .header(reqwest::header::AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(
+                reqwest::header::AUTHORIZATION,
+                topgg_auth_header(&self.token),
+            )
             .json(&serde_json::json!({ "server_count": server_count }))
             .send()
             .await?;
@@ -48,7 +51,10 @@ impl TopGgClient {
         let resp = self
             .http
             .get(&url)
-            .header(reqwest::header::AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(
+                reqwest::header::AUTHORIZATION,
+                topgg_auth_header(&self.token),
+            )
             .send()
             .await?;
         let status = resp.status();
@@ -60,6 +66,17 @@ impl TopGgClient {
     }
 }
 
+/// Authorization header for Discord API calls made with the bot token.
+/// Kept separate so the top.gg token can never leak into Discord requests.
+pub fn discord_auth_header(discord_bot_token: &str) -> String {
+    format!("Bot {discord_bot_token}")
+}
+
+/// top.gg uses a bare Bearer token (the App Token), never the Discord bot token.
+pub fn topgg_auth_header(app_token: &str) -> String {
+    format!("Bearer {app_token}")
+}
+
 /// Counts guilds the bot currently belongs to via Discord's `/users/@me/guilds`.
 pub async fn count_discord_guilds(
     http: &reqwest::Client,
@@ -69,7 +86,7 @@ pub async fn count_discord_guilds(
         .get("https://discord.com/api/v10/users/@me/guilds")
         .header(
             reqwest::header::AUTHORIZATION,
-            format!("Bot {discord_bot_token}"),
+            discord_auth_header(discord_bot_token),
         )
         .send()
         .await?;
