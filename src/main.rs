@@ -131,17 +131,25 @@ async fn main() -> anyhow::Result<()> {
         .timeout(std::time::Duration::from_secs(25))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
+    let admin_ids = Arc::new(admin_ids);
+    let proof_channel_id = vexora_bot::premium::proof_channel_id();
+    let proof_channel_guild_id =
+        vexora_bot::notifications::resolve_channel_guild_id(&http, &proof_channel_id)
+            .await
+            .or_else(|| dev_guild_id.map(|g| g.get().to_string()));
     let api_state = AppState {
         db: db.clone(),
         cache: cache.clone(),
         http_client: http_client.clone(),
+        discord_http: Some(Arc::clone(&http)),
+        proof_channel_guild_id: proof_channel_guild_id.clone(),
         session_secret: Arc::new(session_secret),
         discord_client_id: Some(resolved_app_id.get().to_string()),
         discord_client_secret,
         discord_redirect_uri,
         frontend_url,
         cors_origins: Arc::new(cors_origins),
-        admin_ids: Arc::new(admin_ids),
+        admin_ids: Arc::clone(&admin_ids),
         backup_webhook_url: backup_webhook_url.clone(),
         dev_auth_enabled,
         started_at: Instant::now(),
@@ -212,6 +220,8 @@ async fn main() -> anyhow::Result<()> {
         rpg_battles: Arc::new(RpgBattleManager::new()),
         multiplayer: Arc::new(MultiplayerManager::new()),
         antispam: Arc::new(AntiSpamGuard::default()),
+        admin_ids,
+        proof_channel_guild_id,
         commands_synced: OnceCell::new(),
     });
 

@@ -13,6 +13,7 @@ use crate::tournaments::TournamentService;
 use crate::utils::formatting::format_coins;
 use crate::utils::theme::{COLOR_PURPLE, v2_container, v2_modal, v2_response, v2_text, v2_update};
 use crate::utils::{Lang, tr};
+use std::sync::Arc;
 use twilight_model::{
     application::interaction::{Interaction, message_component::MessageComponentInteractionData},
     channel::message::component::TextInputStyle,
@@ -39,6 +40,43 @@ async fn claim_topgg_vote(
         Ok(None) => Some(Ok(false)),
         Err(e) => Some(Err(format!("⚠️ {e}"))),
     }
+}
+
+/// Handles submission of the QRIS proof reference modal and notifies the proof channel.
+pub async fn handle_premium_proof_modal(
+    ctx: &BotContext,
+    interaction: &Interaction,
+    purchase_id: i64,
+    user_id: &str,
+    proof: &str,
+    lang: Lang,
+) -> VexoraResult<bool> {
+    let purchase = PremiumService::submit_proof(&ctx.db, purchase_id, user_id, proof).await?;
+    let http_notify = Arc::clone(&ctx.http);
+    let purchase_notify = purchase.clone();
+    tokio::spawn(async move {
+        crate::notifications::notify_premium_qris_channel(http_notify, purchase_notify, None).await;
+    });
+    let ch_id = crate::premium::proof_channel_id();
+    let msg = match lang {
+        Lang::En => format!(
+            "🧾 **Payment reference submitted for Invoice #{}!**\nAlso make sure you send your QRIS transfer screenshot in <#{ch_id}> so an admin can verify it right away.",
+            purchase.id
+        ),
+        Lang::Id => format!(
+            "🧾 **Referensi pembayaran untuk Invoice #{} terkirim!**\nPastikan juga kamu mengirim screenshot bukti transfer QRIS di channel <#{ch_id}> agar admin bisa langsung approve.",
+            purchase.id
+        ),
+    };
+    ctx.respond(
+        interaction,
+        &v2_response(vec![v2_container(
+            crate::utils::theme::COLOR_SUCCESS,
+            vec![v2_text(msg)],
+        )]),
+    )
+    .await;
+    Ok(true)
 }
 
 pub async fn handle_eco_component(
@@ -81,6 +119,114 @@ pub async fn handle_eco_component(
         ctx.respond(
             interaction,
             &v2_update(ecosystem_views::render_vote_v2(active.as_ref(), Some(&notice), lang)),
+        )
+        .await;
+        return Ok(true);
+    }
+
+    // Premium QRIS buttons: submit proof modal, admin approve, admin reject
+    if let Some(rest) = cid.strip_prefix("eco:prem:submit:") {
+        let purchase_id = rest.parse::<i64>().map_err(|_| {
+            VexoraError::Validation(tr(lang, "Invalid invoice ID.", "Nomor invoice tidak valid.").into())
+        })?;
+        let modal = v2_modal(
+            format!("eco:modal:prem_proof:{purchase_id}"),
+            tr(lang, "Submit QRIS Reference", "Kirim Referensi QRIS"),
+            vec![(
+                "proof",
+                tr(lang, "QRIS transaction ID / sender name", "ID transaksi QRIS / nama pengirim"),
+                Some(tr(lang, "Example: QRIS-20261201-1234", "Contoh: DANA/BCA a.n. Budi #1234")),
+                true,
+                3,
+                160,
+                TextInputStyle::Short,
+            )],
+        );
+        ctx.respond(interaction, &modal).await;
+        return Ok(true);
+    }
+    if let Some(rest) = cid.strip_prefix("eco:prem:approve:") {
+        if !ctx.is_admin(user_id) {
+            return Err(VexoraError::Validation(
+                tr(
+                    lang,
+                    "Only bot admins (`ADMIN_USER_IDS`) can approve Premium invoices.",
+                    "Hanya admin bot (`ADMIN_USER_IDS`) yang dapat menyetujui invoice Premium.",
+                )
+                .into(),
+            ));
+        }
+        let purchase_id = rest.parse::<i64>().map_err(|_| {
+            VexoraError::Validation(tr(lang, "Invalid invoice ID.", "Nomor invoice tidak valid.").into())
+        })?;
+        let purchase = PremiumService::approve_purchase(&ctx.db, purchase_id, user_id).await?;
+        let _ = ctx
+            .db
+            .record_audit(
+                user_id,
+                "admin:premium",
+                "approve_purchase",
+                Some(&format!("id={purchase_id} tier={}", purchase.tier)),
+            )
+            .await;
+        let http_dm = Arc::clone(&ctx.http);
+        let p_dm = purchase.clone();
+        tokio::spawn(async move {
+            crate::notifications::notify_premium_decision(http_dm, p_dm).await;
+        });
+        let subtitle = format!("✅ **Disetujui oleh <@{user_id}>** — Premium 30 hari aktif!");
+        ctx.respond(
+            interaction,
+            &v2_update(crate::notifications::render_premium_invoice_notice_v2(
+                &purchase,
+                Some(&subtitle),
+            )),
+        )
+        .await;
+        return Ok(true);
+    }
+    if let Some(rest) = cid.strip_prefix("eco:prem:reject:") {
+        if !ctx.is_admin(user_id) {
+            return Err(VexoraError::Validation(
+                tr(
+                    lang,
+                    "Only bot admins (`ADMIN_USER_IDS`) can reject Premium invoices.",
+                    "Hanya admin bot (`ADMIN_USER_IDS`) yang dapat menolak invoice Premium.",
+                )
+                .into(),
+            ));
+        }
+        let purchase_id = rest.parse::<i64>().map_err(|_| {
+            VexoraError::Validation(tr(lang, "Invalid invoice ID.", "Nomor invoice tidak valid.").into())
+        })?;
+        let purchase = PremiumService::reject_purchase(
+            &ctx.db,
+            purchase_id,
+            user_id,
+            Some("Ditolak admin via Discord"),
+        )
+        .await?;
+        let _ = ctx
+            .db
+            .record_audit(
+                user_id,
+                "admin:premium",
+                "reject_purchase",
+                Some(&format!("id={purchase_id}")),
+            )
+            .await;
+        let http_dm = Arc::clone(&ctx.http);
+        let p_dm = purchase.clone();
+        tokio::spawn(async move {
+            crate::notifications::notify_premium_decision(http_dm, p_dm).await;
+        });
+        let subtitle = format!("❌ **Ditolak oleh <@{user_id}>**");
+        ctx.respond(
+            interaction,
+            &v2_update(crate::notifications::render_premium_invoice_notice_v2(
+                &purchase,
+                Some(&subtitle),
+            )),
         )
         .await;
         return Ok(true);

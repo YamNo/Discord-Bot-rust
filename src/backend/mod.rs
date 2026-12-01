@@ -31,6 +31,8 @@ pub struct AppState {
     pub db: Database,
     pub cache: CacheService,
     pub http_client: reqwest::Client,
+    pub discord_http: Option<Arc<twilight_http::Client>>,
+    pub proof_channel_guild_id: Option<String>,
     pub session_secret: Arc<Vec<u8>>,
     pub discord_client_id: Option<String>,
     pub discord_client_secret: Option<String>,
@@ -385,6 +387,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/admin/tournaments/{tournament_id}/start", post(routes::admin_start_tournament))
         .route("/api/admin/tournaments/{tournament_id}/cancel", post(routes::admin_cancel_tournament))
         .route("/api/admin/premium/purchases", get(routes::admin_premium_purchases))
+        .route("/api/admin/premium/grant", post(routes::admin_premium_grant))
         .route("/api/admin/premium/{purchase_id}/approve", post(routes::admin_premium_approve))
         .route("/api/admin/premium/{purchase_id}/reject", post(routes::admin_premium_reject))
         .layer(middleware::from_fn_with_state(state.clone(), api_rate_limit))

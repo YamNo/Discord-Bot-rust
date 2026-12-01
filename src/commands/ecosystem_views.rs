@@ -12,8 +12,8 @@ use crate::utils::formatting::{format_coins, mini_progress_bar, xp_progress_bar}
 use crate::utils::{Lang, format_duration_lang, now_unix, tr};
 use crate::utils::theme::{
     COLOR_BLUE, COLOR_CYAN, COLOR_DANGER, COLOR_GOLD, COLOR_PURPLE, COLOR_SUCCESS, v2_action_row,
-    v2_btn, v2_container, v2_divider, v2_link_btn, v2_raw_btn, v2_section_btn, v2_select_option,
-    v2_select_text, v2_text,
+    v2_btn, v2_container, v2_divider, v2_link_btn, v2_media_gallery, v2_raw_btn, v2_section_btn,
+    v2_select_option, v2_select_text, v2_text,
 };
 use twilight_model::channel::message::component::{ButtonStyle, Component};
 
@@ -1009,11 +1009,10 @@ pub fn render_vote_v2(
             "## 🗳️ {} VEXORA\n{}\n\n{}",
             tr(lang, "Vote for", "Vote untuk"),
             status,
-            tr(
-                lang,
-                "Every vote on top.gg grants **1 hour of Basic Premium** instantly (checked at most once per 12 hours).",
-                "Setiap vote di top.gg memberi **Basic Premium 1 jam** secara instan (dihitung maksimal sekali per 12 jam).",
-            )
+            match lang {
+                Lang::En => "**🎁 Reward:** **1 hour of ⭐ Basic Premium** (counted once per 12h)\n• `+10% XP & Coins` from mini-games\n• `+500 bonus Coins` on `/daily`\n• Exclusive ⭐ Premium badge\n\n**How to claim:**\n1. Click **Open top.gg Vote Page** below and vote for VEXORA.\n2. Return here and click **✅ Check My Vote** to activate Basic Premium!",
+                Lang::Id => "**🎁 Hadiah:** **⭐ Basic Premium 1 jam** (maksimal klaim 1x per 12 jam)\n• `+10% XP & Coins` dari mini-game\n• `+500 bonus Coins` di `/daily`\n• Badge eksklusif ⭐ Premium\n\n**Cara klaim:**\n1. Klik **Buka Halaman Vote top.gg** di bawah lalu vote bot VEXORA.\n2. Kembali ke sini dan klik **✅ Cek Vote Saya** untuk mengaktifkan Basic Premium!",
+            }
         )),
         v2_divider(),
     ];
@@ -1068,12 +1067,104 @@ pub fn render_premium_tiers_v2(
         )));
     }
     children.push(v2_divider());
-    children.push(v2_text(tr(
-        lang,
-        "Buy via the web dashboard **Premium** tab (QRIS manual payment, admin approval) or vote on **top.gg** for 1 hour of Basic after every vote.",
-        "Beli lewat tab **Premium** di web dashboard (bayar QRIS manual, approve admin) atau vote di **top.gg** untuk 1 jam Basic setiap vote.",
-    )));
+    let ch_id = crate::premium::proof_channel_id();
+    children.push(v2_text(match lang {
+        Lang::En => format!(
+            "Pay via QRIS using `/premium buy` or the web dashboard **Premium** tab, then send your transfer proof screenshot to <#{ch_id}> — or vote on **top.gg** for 1 hour of free Basic after every vote."
+        ),
+        Lang::Id => format!(
+            "Beli via QRIS lewat `/premium buy` atau tab **Premium** di web dashboard, lalu kirim bukti transfer ke <#{ch_id}> — atau vote di **top.gg** untuk 1 jam Basic gratis setiap vote."
+        ),
+    }));
+    children.push(v2_action_row(vec![
+        v2_link_btn(
+            crate::premium::proof_channel_url(None),
+            tr(lang, "📩 Send QRIS Proof Channel", "📩 Channel Bukti TF QRIS"),
+            None,
+        ),
+        v2_link_btn(topgg_vote_url(), tr(lang, "🗳️ Vote on top.gg", "🗳️ Vote di top.gg"), None),
+    ]));
     vec![v2_container(COLOR_GOLD, children)]
+}
+
+/// Renders the QRIS invoice + payment instructions directing the user to the proof channel.
+pub fn render_premium_buy_v2(
+    purchase: &crate::premium::PremiumPurchase,
+    tier_label: &str,
+    proof_channel_url: &str,
+    lang: Lang,
+) -> Vec<Component> {
+    let ch_id = crate::premium::proof_channel_id();
+    let price = purchase.amount_usd_cents as f64 / 100.0;
+    let body = match lang {
+        Lang::En => format!(
+            "## 🧾 QRIS Invoice #{} — {}\n\
+             • **Amount:** **${price:.2}** / 30 days\n\
+             • **Merchant:** **FAHPS** (`A01`) • NMID: `ID1026576996890`\n\n\
+             **Next step:**\n\
+             1. Scan the QRIS below with GoPay, OVO, DANA, ShopeePay, or any M-Banking app.\n\
+             2. Go to <#{ch_id}> and send your **transfer screenshot** (include invoice **#{}**).\n\
+             3. Optionally click **Submit QRIS Reference** below to attach your transaction ID.\n\
+             4. An admin will approve and activate your Premium immediately!",
+            purchase.id, tier_label, purchase.id
+        ),
+        Lang::Id => format!(
+            "## 🧾 Invoice QRIS #{} — {}\n\
+             • **Total:** **${price:.2}** / 30 hari\n\
+             • **Merchant:** **FAHPS** (`A01`) • NMID: `ID1026576996890`\n\n\
+             **Langkah selanjutnya:**\n\
+             1. Scan QRIS di bawah lewat GoPay, OVO, DANA, ShopeePay, atau M-Banking.\n\
+             2. Masuk ke channel <#{ch_id}> lalu **kirim bukti transfer** (sertakan nomor invoice **#{}**).\n\
+             3. Opsional: klik **Kirim Ref Transaksi** di bawah untuk mencatat ID transaksi QRIS.\n\
+             4. Admin akan segera memverifikasi dan mengaktifkan Premium kamu!",
+            purchase.id, tier_label, purchase.id
+        ),
+    };
+    vec![v2_container(
+        COLOR_SUCCESS,
+        vec![
+            v2_text(body),
+            v2_media_gallery(vec![(
+                "attachment://qris.png",
+                Some("QRIS VEXORA — FAHPS (NMID: ID1026576996890)"),
+            )]),
+            v2_action_row(vec![
+                v2_link_btn(
+                    proof_channel_url,
+                    tr(lang, "📩 Send Transfer Proof in Channel", "📩 Kirim Bukti TF di Channel"),
+                    None,
+                ),
+                v2_btn(
+                    format!("eco:prem:submit:{}", purchase.id),
+                    tr(lang, "🧾 Submit QRIS Reference", "🧾 Kirim Ref Transaksi"),
+                    ButtonStyle::Success,
+                    false,
+                ),
+            ]),
+        ],
+    )]
+}
+
+/// Renders pending/submitted QRIS invoices for admins inside Discord.
+pub fn render_premium_pending_v2(
+    pending: &[crate::premium::PremiumPurchase],
+    lang: Lang,
+) -> Vec<Component> {
+    if pending.is_empty() {
+        return vec![v2_container(
+            COLOR_GOLD,
+            vec![v2_text(tr(
+                lang,
+                "## 👑 Pending QRIS Invoices\nNo pending or submitted QRIS invoices right now.",
+                "## 👑 Daftar Invoice QRIS Pending\nTidak ada invoice QRIS yang menunggu verifikasi saat ini.",
+            ))],
+        )];
+    }
+    let mut out = Vec::new();
+    for p in pending.iter().take(5) {
+        out.extend(crate::notifications::render_premium_invoice_notice_v2(p, None));
+    }
+    out
 }
 
 pub fn render_premium_status_v2(
@@ -1131,6 +1222,19 @@ pub fn render_premium_status_v2(
                 tr(lang, "Recent Invoices", "Invoice Terbaru"),
                 invoice_lines
             )),
+            v2_action_row(vec![
+                v2_link_btn(
+                    topgg_vote_url(),
+                    tr(lang, "🗳️ Vote on top.gg (1h Basic)", "🗳️ Vote top.gg (1j Basic Gratis)"),
+                    None,
+                ),
+                v2_btn(
+                    "eco:vote:check",
+                    tr(lang, "✅ Claim Vote Bonus", "✅ Klaim Bonus Vote"),
+                    ButtonStyle::Success,
+                    false,
+                ),
+            ]),
         ],
     )]
 }

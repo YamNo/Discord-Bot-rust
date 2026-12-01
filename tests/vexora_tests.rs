@@ -1044,6 +1044,8 @@ async fn test_axum_backend_auth_security_and_public_api() {
         db,
         cache: CacheService::connect(None).await,
         http_client: reqwest::Client::new(),
+        discord_http: None,
+        proof_channel_guild_id: None,
         session_secret: Arc::new(secret.clone()),
         discord_client_id: Some("12345".into()),
         discord_client_secret: None,
@@ -1561,4 +1563,60 @@ async fn test_premium_daily_bonus_applies_to_claim() {
         .unwrap();
     let boosted = EconomyService::claim_daily(&db, "daily_prem").await.unwrap();
     assert_eq!(boosted.amount_delta - base_reward, 3_000);
+}
+
+#[tokio::test]
+async fn test_premium_qris_channel_routing_and_admin_subcommands() {
+    assert_eq!(
+        vexora_bot::premium::DEFAULT_PROOF_CHANNEL_ID,
+        "1577309391462334514"
+    );
+    let url_with_guild = vexora_bot::premium::proof_channel_url(Some("999888777"));
+    assert_eq!(
+        url_with_guild,
+        format!(
+            "https://discord.com/channels/999888777/{}",
+            vexora_bot::premium::proof_channel_id()
+        )
+    );
+
+    let cmds = build_commands();
+    let prem = cmds.iter().find(|c| c.name == "premium").unwrap();
+    let sub_names: Vec<&str> = prem.options.iter().map(|o| o.name.as_str()).collect();
+    for expected in ["status", "tiers", "buy", "invoices", "grant", "approve", "reject", "pending"] {
+        assert!(sub_names.contains(&expected), "Missing /premium {expected}");
+    }
+
+    let db = setup_test_db().await;
+    db.ensure_player("qris_buyer", "qb", "QRIS Buyer", None).await.unwrap();
+    let purchase = vexora_bot::premium::PremiumService::create_purchase(
+        &db,
+        "qris_buyer",
+        vexora_bot::premium::PremiumTier::Basic,
+    )
+    .await
+    .unwrap();
+
+    for lang in [Lang::En, Lang::Id] {
+        validate_v2(
+            &ecosystem_views::render_premium_buy_v2(
+                &purchase,
+                "⭐ Basic",
+                &url_with_guild,
+                lang,
+            ),
+            true,
+        )
+        .unwrap();
+        validate_v2(
+            &ecosystem_views::render_premium_pending_v2(std::slice::from_ref(&purchase), lang),
+            true,
+        )
+        .unwrap();
+    }
+    validate_v2(
+        &vexora_bot::notifications::render_premium_invoice_notice_v2(&purchase, None),
+        true,
+    )
+    .unwrap();
 }

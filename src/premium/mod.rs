@@ -5,12 +5,60 @@ use serde::{Deserialize, Serialize};
 
 pub mod topgg;
 
+/// Default Discord channel ID where QRIS buyers send payment proof.
+pub const DEFAULT_PROOF_CHANNEL_ID: &str = "1577309391462334514";
+
 /// Premium subscription duration for one manual purchase (30 days).
 pub const PREMIUM_PERIOD_SECS: i64 = 30 * 86_400;
 /// top.gg vote grants Basic Premium for this long.
 pub const VOTE_BONUS_SECS: i64 = 3_600;
 /// Minimum spacing between counted top.gg votes (top.gg itself allows one vote per 12h).
 pub const VOTE_COOLDOWN_SECS: i64 = 12 * 3_600;
+
+/// Returns the configured Discord channel ID for QRIS transfer proof submissions.
+pub fn proof_channel_id() -> String {
+    std::env::var("PREMIUM_PROOF_CHANNEL_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_PROOF_CHANNEL_ID.to_string())
+}
+
+/// Returns a clickable Discord URL to the QRIS proof channel when guild ID or override URL is known,
+/// falling back to `SUPPORT_DISCORD_URL`.
+pub fn proof_channel_url(guild_id: Option<&str>) -> String {
+    if let Ok(explicit) = std::env::var("PREMIUM_PROOF_CHANNEL_URL") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let ch_id = proof_channel_id();
+    let resolved_guild = guild_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            std::env::var("PREMIUM_PROOF_GUILD_ID")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            std::env::var("DISCORD_GUILD_ID")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+    if let Some(gid) = resolved_guild {
+        return format!("https://discord.com/channels/{gid}/{ch_id}");
+    }
+    std::env::var("SUPPORT_DISCORD_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://discord.gg/Nu4a9ytera".to_string())
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PremiumTier {

@@ -29,6 +29,7 @@ use crate::utils::theme::{
 use crate::utils::validation::{MAX_TRANSFER_AMOUNT, normalize_room_code, parse_positive_amount};
 use crate::utils::{Lang, format_duration_lang, tr};
 use rand::RngExt;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
@@ -62,11 +63,17 @@ pub struct BotContext {
     pub rpg_battles: Arc<RpgBattleManager>,
     pub multiplayer: Arc<MultiplayerManager>,
     pub antispam: Arc<AntiSpamGuard>,
+    pub admin_ids: Arc<HashSet<String>>,
+    pub proof_channel_guild_id: Option<String>,
     pub commands_synced: OnceCell<()>,
 }
 
 impl BotContext {
-    /// Registers all 11 Slash Commands with Discord once at startup/Ready.
+    pub fn is_admin(&self, user_id: &str) -> bool {
+        self.admin_ids.contains(user_id)
+    }
+
+    /// Registers all Slash Commands with Discord once at startup/Ready.
     pub async fn sync_commands_once(&self) {
         self.commands_synced
             .get_or_init(|| async {
@@ -169,17 +176,7 @@ async fn handle_interaction(ctx: Arc<BotContext>, interaction: Interaction) {
     let result: VexoraResult<()> = match interaction.data.as_ref() {
         Some(InteractionData::ApplicationCommand(_)) => {
             if let Some(cmd_data) = as_command_data(&interaction) {
-                match handle_slash_command(
-                    &ctx.db,
-                    &ctx.cache,
-                    &ctx.games,
-                    &ctx.multiplayer,
-                    &ctx.rpg_battles,
-                    &interaction,
-                    cmd_data,
-                )
-                .await
-                {
+                match handle_slash_command(&ctx, &interaction, cmd_data).await {
                     Ok(resp) => {
                         ctx.respond(&interaction, &resp).await;
                         Ok(())
@@ -1264,6 +1261,15 @@ async fn handle_modal_interaction(
         )
         .await;
         return Ok(());
+    }
+
+    if let Some(rest) = cid.strip_prefix("eco:modal:prem_proof:") {
+        if let Ok(purchase_id) = rest.parse::<i64>() {
+            let proof = extract_modal_input(&data.components, "proof").unwrap_or_default();
+            if ecosystem::handle_premium_proof_modal(&ctx, interaction, purchase_id, &user_id, &proof, lang).await? {
+                return Ok(());
+            }
+        }
     }
 
     let _ = COLOR_SUCCESS;

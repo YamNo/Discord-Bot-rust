@@ -68,21 +68,23 @@ pub fn render_help(topic: &str, lang: Lang) -> InteractionResponse {
             COLOR_PURPLE,
         ),
         (Lang::En, "economy") => (
-            "💰 Vexora Economy & Shop System",
+            "💰 Vexora Economy, Shop & Premium",
             "• `/balance` — View Wallet & Bank, **Deposit**, **Withdraw**, & **Transfer Coins**\n\
              • `/daily` — Claim daily bonus + **Daily Streak**\n\
              • `/shop` — Buy Fishing Rods, Pickaxes, XP/Luck Boosters, Bank Vaults, Crates, & Badges\n\
              • `/inventory` — Equip gear, activate boosters, or open Vexora Mystery Crates!\n\
-             • Inside `/balance`, **Weekly Reward** & **Work** buttons are also available!",
+             • `/vote` — Vote on **top.gg** to claim **1 hour of free Basic Premium**\n\
+             • `/premium` — View/buy Premium tiers (Basic/Pro/Elite via QRIS)",
             COLOR_BLUE,
         ),
         (Lang::Id, "economy") => (
-            "💰 Sistem Ekonomi & Toko Vexora",
+            "💰 Sistem Ekonomi, Toko & Premium",
             "• `/balance` — Lihat Wallet & Bank, lakukan **Deposit**, **Withdraw**, & **Transfer Coin**\n\
              • `/daily` — Klaim bonus harian + **Daily Streak**\n\
              • `/shop` — Beli Joran Pancing, Pickaxe, XP/Luck Booster, Bank Vault, Crate, & Badge\n\
              • `/inventory` — Equip gear, aktifkan booster, atau buka Vexora Mystery Crate!\n\
-             • Di menu `/balance`, tersedia juga tombol **Weekly Reward** & **Work**!",
+             • `/vote` — Vote di **top.gg** untuk klaim **Basic Premium 1 jam gratis**\n\
+             • `/premium` — Lihat/beli paket Premium (Basic/Pro/Elite via QRIS)",
             COLOR_BLUE,
         ),
         (Lang::En, "leveling") => (
@@ -127,7 +129,7 @@ pub fn render_help(topic: &str, lang: Lang) -> InteractionResponse {
             "⚡ Vexora Gaming OS — Help Center",
             "Welcome to **Vexora**, a modern **Dark Cyber** Discord gaming bot featuring **21 Mini Games**, **Economy**, **Leveling**, and **Multiplayer**!\n\n\
              **Slash Commands:**\n\
-             `/menu` • `/games` • `/join` • `/profile` • `/leaderboard` • `/daily` • `/balance` • `/shop` • `/inventory` • `/stats` • `/achievements` • `/lang` • `/support` • `/help`\n\n\
+             `/menu` • `/games` • `/join` • `/profile` • `/leaderboard` • `/daily` • `/balance` • `/shop` • `/inventory` • `/stats` • `/achievements` • `/premium` • `/vote` • `/lang` • `/support` • `/help`\n\n\
              Select a topic from the dropdown below to view details for each system.",
             COLOR_BLUE,
         ),
@@ -135,7 +137,7 @@ pub fn render_help(topic: &str, lang: Lang) -> InteractionResponse {
             "⚡ Vexora Gaming OS — Pusat Bantuan",
             "Selamat datang di **Vexora**, bot gaming Discord modern bertema **Dark Cyber** dengan **21 Mini Games**, **Economy**, **Leveling**, dan **Multiplayer**!\n\n\
              **Daftar Slash Commands:**\n\
-             `/menu` • `/games` • `/join` • `/profile` • `/leaderboard` • `/daily` • `/balance` • `/shop` • `/inventory` • `/stats` • `/achievements` • `/lang` • `/support` • `/help`\n\n\
+             `/menu` • `/games` • `/join` • `/profile` • `/leaderboard` • `/daily` • `/balance` • `/shop` • `/inventory` • `/stats` • `/achievements` • `/premium` • `/vote` • `/lang` • `/support` • `/help`\n\n\
              Pilih topik di menu dropdown di bawah untuk melihat detail setiap sistem.",
             COLOR_BLUE,
         ),

@@ -371,6 +371,8 @@ export function PremiumPanel({
   const entitlement = data?.entitlement;
   const purchases: any[] = data?.purchases || [];
   const tierDefs: any[] = tiers?.tiers || [];
+  const proofChannelId = tiers?.proof_channel_id || "1577309391462334514";
+  const proofChannelUrl = tiers?.proof_channel_url || "https://discord.gg/Nu4a9ytera";
 
   const createInvoice = async (tier: string) => {
     try {
@@ -378,7 +380,12 @@ export function PremiumPanel({
         method: "POST",
         body: JSON.stringify({ tier }),
       });
-      notify(true, id ? `Invoice #${r.purchase.id} dibuat. Scan QRIS lalu upload bukti.` : `Invoice #${r.purchase.id} created. Scan QRIS then upload proof.`);
+      notify(
+        true,
+        id
+          ? `Invoice #${r.purchase.id} dibuat! Scan QRIS lalu kirim bukti transfer ke channel Discord #${r.proof_channel_id || proofChannelId}.`
+          : `Invoice #${r.purchase.id} created! Scan QRIS then send your transfer proof to Discord channel #${r.proof_channel_id || proofChannelId}.`,
+      );
       onRefresh();
     } catch (e: any) {
       notify(false, e.message);
@@ -387,11 +394,16 @@ export function PremiumPanel({
 
   const submitProof = async (purchaseId: number) => {
     try {
-      await apiFetch("/api/me/premium/proof", {
+      const r = await apiFetch("/api/me/premium/proof", {
         method: "POST",
         body: JSON.stringify({ purchase_id: purchaseId, proof }),
       });
-      notify(true, id ? "Bukti pembayaran terkirim. Menunggu approve admin." : "Payment proof submitted. Waiting for admin approval.");
+      notify(
+        true,
+        id
+          ? `Bukti tercatat & notifikasi terkirim ke channel ${r.proof_channel_id || proofChannelId}. Jangan lupa kirim screenshot TF di channel tersebut.`
+          : `Reference saved & forwarded to channel ${r.proof_channel_id || proofChannelId}. Please also attach your transfer screenshot there.`,
+      );
       setProof("");
       onRefresh();
     } catch (e: any) {
@@ -463,8 +475,8 @@ export function PremiumPanel({
           <h4 className="text-sm font-bold text-white">QRIS {id ? "Pembayaran Manual" : "Manual Payment"}</h4>
           <p className="mt-1 text-xs text-slate-400">
             {id
-              ? "Scan QRIS, lalu tempel ID/referensi transaksi di invoice yang kamu buat."
-              : "Scan the QRIS, then paste the transaction reference into your invoice."}
+              ? `Scan QRIS di bawah, lalu arahkan ke channel Discord (${proofChannelId}) untuk mengirim screenshot bukti transfer (sertakan nomor invoice), dan/atau isi referensi di sebelah kanan.`
+              : `Scan the QRIS below, then open Discord channel (${proofChannelId}) to send your transfer screenshot (include your invoice ID), and/or paste the reference on the right.`}
           </p>
           <img
             src={`${API_BASE}/assets/qris.png`}
@@ -472,6 +484,14 @@ export function PremiumPanel({
             className="mt-3 mx-auto h-44 w-44 rounded-xl border border-purple-400/30 object-contain bg-white/5"
           />
           <p className="mt-2 text-center text-[11px] text-slate-400">Merchant FAHPS • NMID ID1026576996890</p>
+          <a
+            href={proofChannelUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-3 block w-full rounded-xl bg-indigo-600 px-3 py-2 text-center text-xs font-bold text-white hover:brightness-110"
+          >
+            📩 {id ? `Kirim Bukti TF ke Channel (${proofChannelId})` : `Send Transfer Proof to Channel (${proofChannelId})`}
+          </a>
         </div>
 
         <div className="glass-panel rounded-2xl p-5 space-y-3">
@@ -497,12 +517,22 @@ export function PremiumPanel({
                       placeholder={id ? "Referensi / ID transaksi QRIS" : "QRIS transaction reference / ID"}
                       className="rounded-lg border border-purple-500/30 bg-black/50 px-2.5 py-1.5 text-xs text-white"
                     />
-                    <button
-                      onClick={() => submitProof(p.id)}
-                      className="rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white"
-                    >
-                      {p.status === "submitted" ? (id ? "Perbarui Bukti" : "Update Proof") : id ? "Kirim Bukti" : "Submit Proof"}
-                    </button>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        onClick={() => submitProof(p.id)}
+                        className="flex-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white"
+                      >
+                        {p.status === "submitted" ? (id ? "Perbarui Bukti" : "Update Proof") : id ? "Kirim Bukti" : "Submit Proof"}
+                      </button>
+                      <a
+                        href={proofChannelUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-lg border border-indigo-400/40 bg-indigo-600/20 px-3 py-1.5 font-bold text-indigo-200 hover:bg-indigo-600/40"
+                      >
+                        💬 {id ? "Kirim Screenshot di CH" : "Send Screenshot in CH"}
+                      </a>
+                    </div>
                   </div>
                 )}
               </div>
@@ -558,6 +588,27 @@ export function AdminPremiumPanel({
 }) {
   const [data, setData] = useState<any>(null);
   const [note, setNote] = useState("");
+  const [grantUserId, setGrantUserId] = useState("");
+  const [grantTier, setGrantTier] = useState("basic");
+  const [grantDays, setGrantDays] = useState("30");
+
+  const grantAccount = async () => {
+    try {
+      await apiFetch("/api/admin/premium/grant", {
+        method: "POST",
+        body: JSON.stringify({
+          user_id: grantUserId.trim(),
+          tier: grantTier,
+          days: Number(grantDays) || 30,
+        }),
+      });
+      notify(true, `Premium ${grantTier} (${grantDays || 30} hari) diaktifkan untuk ${grantUserId.trim()}!`);
+      setGrantUserId("");
+      load();
+    } catch (e: any) {
+      notify(false, e.message);
+    }
+  };
 
   const load = async () => {
     try {
@@ -585,11 +636,49 @@ export function AdminPremiumPanel({
     <div className="glass-panel rounded-2xl p-6 space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-lg font-bold text-white">Premium Invoice Review</h3>
-          <p className="text-xs text-slate-400">Approve pembayaran QRIS manual untuk mengaktifkan premium 30 hari.</p>
+          <h3 className="text-lg font-bold text-white">Premium Invoice Review &amp; Grant</h3>
+          <p className="text-xs text-slate-400">
+            Approve pembayaran QRIS manual atau tambahkan akun Premium langsung via Discord User ID (atau pakai `/premium grant` di Discord).
+          </p>
         </div>
         <button onClick={load} className="rounded-xl bg-purple-600 px-4 py-2 text-xs font-bold text-white">
           Load Invoices
+        </button>
+      </div>
+
+      <div className="rounded-xl border border-purple-500/20 bg-black/30 p-3 space-y-2 text-xs">
+        <p className="font-bold text-purple-200">👑 Add / Grant Premium Account</p>
+        <div className="grid gap-2 sm:grid-cols-4">
+          <input
+            value={grantUserId}
+            onChange={(e) => setGrantUserId(e.target.value)}
+            placeholder="Discord User ID"
+            className="rounded-lg border border-purple-500/30 bg-black/50 px-2.5 py-1.5 text-white sm:col-span-2"
+          />
+          <select
+            value={grantTier}
+            onChange={(e) => setGrantTier(e.target.value)}
+            className="rounded-lg border border-purple-500/30 bg-black/50 px-2.5 py-1.5 text-white"
+          >
+            <option value="basic">Basic ($2)</option>
+            <option value="pro">Pro ($5)</option>
+            <option value="elite">Elite ($10)</option>
+          </select>
+          <input
+            type="number"
+            min={1}
+            max={3650}
+            value={grantDays}
+            onChange={(e) => setGrantDays(e.target.value)}
+            placeholder="Days (30)"
+            className="rounded-lg border border-purple-500/30 bg-black/50 px-2.5 py-1.5 text-white"
+          />
+        </div>
+        <button
+          onClick={grantAccount}
+          className="rounded-lg bg-indigo-600 px-3 py-1.5 font-bold text-white hover:brightness-110"
+        >
+          Activate Premium
         </button>
       </div>
 

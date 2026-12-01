@@ -663,6 +663,8 @@ mod tests {
             db,
             cache,
             http_client: reqwest::Client::new(),
+            discord_http: None,
+            proof_channel_guild_id: None,
             session_secret: Arc::new(b"test_secret_at_least_16_bytes".to_vec()),
             discord_client_id: Some("12345".into()),
             discord_client_secret: Some("secret".into()),

@@ -1435,8 +1435,11 @@ pub async fn admin_trigger_backup(
 // ============================================================================
 
 pub async fn public_premium_tiers(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let proof_channel_id = crate::premium::proof_channel_id();
+    let proof_channel_url =
+        crate::premium::proof_channel_url(state.proof_channel_guild_id.as_deref());
     Ok(Json(serde_json::json!({
         "tiers": PremiumService::tiers(),
         "period_days": crate::premium::PREMIUM_PERIOD_SECS / 86_400,
@@ -1446,6 +1449,8 @@ pub async fn public_premium_tiers(
         "merchant": "FAHPS",
         "nmid": "ID1026576996890",
         "qris_path": "/assets/qris.png",
+        "proof_channel_id": proof_channel_id,
+        "proof_channel_url": proof_channel_url,
     })))
 }
 
@@ -1476,7 +1481,18 @@ pub async fn me_premium_create(
     let tier = PremiumTier::from_str(&req.tier)
         .ok_or_else(|| ApiError::bad_request("Rank premium tidak valid (basic/pro/elite)."))?;
     let purchase = PremiumService::create_purchase(&state.db, &user.user_id, tier).await?;
-    Ok(Json(serde_json::json!({ "ok": true, "purchase": purchase })))
+    if let Some(http) = state.discord_http.clone() {
+        let p = purchase.clone();
+        tokio::spawn(async move {
+            crate::notifications::notify_premium_qris_channel(http, p, None).await;
+        });
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "purchase": purchase,
+        "proof_channel_id": crate::premium::proof_channel_id(),
+        "proof_channel_url": crate::premium::proof_channel_url(state.proof_channel_guild_id.as_deref()),
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1492,7 +1508,18 @@ pub async fn me_premium_submit_proof(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let purchase =
         PremiumService::submit_proof(&state.db, req.purchase_id, &user.user_id, &req.proof).await?;
-    Ok(Json(serde_json::json!({ "ok": true, "purchase": purchase })))
+    if let Some(http) = state.discord_http.clone() {
+        let p = purchase.clone();
+        tokio::spawn(async move {
+            crate::notifications::notify_premium_qris_channel(http, p, None).await;
+        });
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "purchase": purchase,
+        "proof_channel_id": crate::premium::proof_channel_id(),
+        "proof_channel_url": crate::premium::proof_channel_url(state.proof_channel_guild_id.as_deref()),
+    })))
 }
 
 pub async fn admin_premium_purchases(
@@ -1538,6 +1565,12 @@ pub async fn admin_premium_approve(
             Some(&format!("id={purchase_id} tier={}", purchase.tier)),
         )
         .await;
+    if let Some(http) = state.discord_http.clone() {
+        let p = purchase.clone();
+        tokio::spawn(async move {
+            crate::notifications::notify_premium_decision(http, p).await;
+        });
+    }
     Ok(Json(serde_json::json!({ "ok": true, "purchase": purchase })))
 }
 
@@ -1563,7 +1596,65 @@ pub async fn admin_premium_reject(
             Some(&format!("id={purchase_id}")),
         )
         .await;
+    if let Some(http) = state.discord_http.clone() {
+        let p = purchase.clone();
+        tokio::spawn(async move {
+            crate::notifications::notify_premium_decision(http, p).await;
+        });
+    }
     Ok(Json(serde_json::json!({ "ok": true, "purchase": purchase })))
+}
+
+#[derive(Deserialize)]
+pub struct AdminPremiumGrantReq {
+    pub user_id: String,
+    pub tier: String,
+    pub days: Option<i64>,
+}
+
+pub async fn admin_premium_grant(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Json(req): Json<AdminPremiumGrantReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let target_id = req.user_id.trim().to_string();
+    if target_id.is_empty() || !target_id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(ApiError::bad_request("Discord User ID target tidak valid."));
+    }
+    let tier = PremiumTier::from_str(&req.tier)
+        .ok_or_else(|| ApiError::bad_request("Rank premium tidak valid (basic/pro/elite)."))?;
+    let days = req.days.unwrap_or(30).clamp(1, 3650);
+    if state.db.find_player(&target_id).await?.is_none() {
+        state
+            .db
+            .ensure_player(&target_id, &target_id, &target_id, None)
+            .await?;
+    }
+    let ent = PremiumService::grant_tier(
+        &state.db,
+        &target_id,
+        tier,
+        "admin_grant",
+        days * 86_400,
+    )
+    .await?;
+    let _ = state
+        .db
+        .record_audit(
+            &admin.user_id,
+            "admin:premium",
+            "grant_tier",
+            Some(&format!("user={target_id} tier={} days={days}", tier.as_str())),
+        )
+        .await;
+    if let Some(http) = state.discord_http.clone() {
+        let uid = target_id.clone();
+        let label = tier.label().to_string();
+        tokio::spawn(async move {
+            crate::notifications::notify_premium_granted(http, uid, label, days).await;
+        });
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "entitlement": ent })))
 }
 
 #[derive(Deserialize)]

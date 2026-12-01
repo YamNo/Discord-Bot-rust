@@ -1,11 +1,22 @@
 use crate::database::Database;
 use crate::models::ServerSettings;
+use crate::premium::{PremiumPurchase, PremiumTier, proof_channel_id};
+use crate::utils::theme::{
+    COLOR_DANGER, COLOR_GOLD, COLOR_SUCCESS, v2_action_row, v2_btn, v2_container, v2_divider,
+    v2_text,
+};
 use std::sync::Arc;
 use tracing::warn;
 use twilight_http::Client as HttpClient;
-use twilight_model::id::{
-    Id,
-    marker::{ChannelMarker, GuildMarker, UserMarker},
+use twilight_model::{
+    channel::message::{
+        MessageFlags,
+        component::{ButtonStyle, Component},
+    },
+    id::{
+        Id,
+        marker::{ChannelMarker, GuildMarker, UserMarker},
+    },
 };
 
 /// Sends a plain-text message to a channel. Errors are returned for caller-side logging only.
@@ -112,4 +123,149 @@ pub fn reminder_channel(settings: &ServerSettings) -> Option<Id<ChannelMarker>> 
         .reminder_channel_id
         .as_deref()
         .and_then(parse_channel_id)
+}
+
+/// Builds the Components V2 card posted to the QRIS proof channel (and updated on admin review).
+pub fn render_premium_invoice_notice_v2(
+    purchase: &PremiumPurchase,
+    subtitle: Option<&str>,
+) -> Vec<Component> {
+    let tier_label = PremiumTier::from_str(&purchase.tier)
+        .map(|t| t.label().to_string())
+        .unwrap_or_else(|| purchase.tier.to_uppercase());
+    let accent = match purchase.status.as_str() {
+        "approved" => COLOR_SUCCESS,
+        "rejected" => COLOR_DANGER,
+        _ => COLOR_GOLD,
+    };
+    let proof_text = purchase
+        .proof
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!("`{s}`"))
+        .unwrap_or_else(|| {
+            format!(
+                "_Menunggu bukti transfer — kirim screenshot QRIS ke <#{}>_",
+                proof_channel_id()
+            )
+        });
+    let mut lines = vec![
+        format!("## 🧾 QRIS Premium Invoice #{}", purchase.id),
+        subtitle
+            .map(ToString::to_string)
+            .unwrap_or_else(|| match purchase.status.as_str() {
+                "submitted" => "📩 **Bukti / referensi QRIS dikirim** — menunggu verifikasi admin.".into(),
+                "approved" => "✅ **Pembayaran disetujui** — Premium 30 hari aktif!".into(),
+                "rejected" => "❌ **Pembayaran ditolak**.".into(),
+                _ => "💳 **Order QRIS baru dibuat** — menunggu bukti transfer.".into(),
+            }),
+        String::new(),
+        format!("• **Buyer:** <@{}> (`{}`)", purchase.user_id, purchase.user_id),
+        format!(
+            "• **Paket:** **{}** — **${:.2}** / 30 hari",
+            tier_label,
+            purchase.amount_usd_cents as f64 / 100.0
+        ),
+        format!("• **Status:** `{}`", purchase.status),
+        format!("• **Bukti / Ref:** {proof_text}"),
+    ];
+    if let Some(note) = purchase.note.as_deref().filter(|s| !s.trim().is_empty()) {
+        lines.push(format!("• **Catatan Admin:** {note}"));
+    }
+
+    let mut children = vec![v2_text(lines.join("\n"))];
+    if matches!(purchase.status.as_str(), "pending_payment" | "submitted") {
+        children.push(v2_divider());
+        children.push(v2_action_row(vec![
+            v2_btn(
+                format!("eco:prem:approve:{}", purchase.id),
+                "✅ Approve (30d)",
+                ButtonStyle::Success,
+                false,
+            ),
+            v2_btn(
+                format!("eco:prem:reject:{}", purchase.id),
+                "❌ Reject",
+                ButtonStyle::Danger,
+                false,
+            ),
+        ]));
+    }
+    vec![v2_container(accent, children)]
+}
+
+/// Resolves the guild ID owning a Discord channel (used to construct direct channel jump links).
+pub async fn resolve_channel_guild_id(http: &HttpClient, channel_id_str: &str) -> Option<String> {
+    let cid = parse_channel_id(channel_id_str)?;
+    let channel = http.channel(cid).await.ok()?.model().await.ok()?;
+    channel.guild_id.map(|g| g.get().to_string())
+}
+
+/// Posts a QRIS purchase / payment-proof notification card into the configured proof channel.
+pub async fn notify_premium_qris_channel(
+    http: Arc<HttpClient>,
+    purchase: PremiumPurchase,
+    subtitle: Option<String>,
+) {
+    let raw_cid = proof_channel_id();
+    let Some(channel_id) = parse_channel_id(&raw_cid) else {
+        warn!(channel_id = %raw_cid, "PREMIUM_PROOF_CHANNEL_ID tidak valid");
+        return;
+    };
+    let comps = render_premium_invoice_notice_v2(&purchase, subtitle.as_deref());
+    if let Err(err) = http
+        .create_message(channel_id)
+        .flags(MessageFlags::IS_COMPONENTS_V2)
+        .components(&comps)
+        .await
+    {
+        warn!(
+            error = ?err,
+            channel_id = channel_id.get(),
+            purchase_id = purchase.id,
+            "Gagal mengirim notifikasi QRIS Premium ke channel Discord"
+        );
+    }
+}
+
+/// DMs a buyer when an admin approves or rejects their QRIS invoice.
+pub async fn notify_premium_decision(http: Arc<HttpClient>, purchase: PremiumPurchase) {
+    let Ok(uid) = purchase.user_id.parse::<u64>() else {
+        return;
+    };
+    let tier_name = PremiumTier::from_str(&purchase.tier)
+        .map(|t| t.label().to_string())
+        .unwrap_or_else(|| purchase.tier.clone());
+    let ch = proof_channel_id();
+    let msg = match purchase.status.as_str() {
+        "approved" => format!(
+            "✅ **Invoice Premium #{} disetujui!**\nPaket **{tier_name}** aktif selama **30 hari**. Cek `/premium status` di Discord!",
+            purchase.id
+        ),
+        "rejected" => {
+            let reason = purchase.note.as_deref().unwrap_or("-");
+            format!(
+                "❌ **Invoice Premium #{} ditolak.**\nCatatan: {reason}\nHubungi admin di <#{ch}> jika ada kendala.",
+                purchase.id
+            )
+        }
+        _ => return,
+    };
+    let _ = send_dm(&http, Id::new(uid), &msg).await;
+}
+
+/// DMs a user when an admin grants them Premium directly via `/premium grant`.
+pub async fn notify_premium_granted(
+    http: Arc<HttpClient>,
+    user_id: String,
+    tier_label: String,
+    days: i64,
+) {
+    let Ok(uid) = user_id.parse::<u64>() else {
+        return;
+    };
+    let msg = format!(
+        "👑 **Akun Premium diaktifkan oleh Admin!**\nPaket **{tier_label}** aktif selama **{days} hari**. Cek `/premium status` di Discord!"
+    );
+    let _ = send_dm(&http, Id::new(uid), &msg).await;
 }

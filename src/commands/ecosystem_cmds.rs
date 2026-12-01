@@ -1,8 +1,8 @@
 use crate::cards::CardService;
 use crate::commands::ecosystem_views;
 use crate::commands::views;
-use crate::database::Database;
 use crate::guilds::{GuildRole, GuildService};
+use crate::handlers::BotContext;
 use crate::leveling::LevelingService;
 use crate::marketplace::MarketplaceService;
 use crate::models::{
@@ -11,11 +11,14 @@ use crate::models::{
 use crate::pets::PetService;
 use crate::premium::{PremiumService, PremiumTier};
 use crate::progression::{BattlePassService, EventService, PrestigeService, QuestService};
-use crate::rpg::{RpgBattleManager, RpgService};
+use crate::rpg::RpgService;
 use crate::tournaments::TournamentService;
 use crate::utils::formatting::format_coins;
-use crate::utils::theme::{COLOR_PURPLE, COLOR_SUCCESS, v2_container, v2_response, v2_text};
+use crate::utils::theme::{
+    COLOR_PURPLE, COLOR_SUCCESS, v2_container, v2_response, v2_response_with_attachments, v2_text,
+};
 use crate::utils::{Lang, tr};
+use std::sync::Arc;
 use twilight_model::{
     application::{
         command::{Command, CommandType},
@@ -320,7 +323,7 @@ pub fn build_ecosystem_commands() -> Vec<Command> {
             .option(SubCommandBuilder::new("status", "Lihat status Premium, rank aktif & masa berlaku"))
             .option(SubCommandBuilder::new("tiers", "Lihat daftar rank Premium & harga"))
             .option(
-                SubCommandBuilder::new("buy", "Pesan Premium (bayar QRIS, admin approve)")
+                SubCommandBuilder::new("buy", "Pesan Premium (bayar QRIS & kirim bukti ke channel)")
                     .option(
                         StringBuilder::new("tier", "Pilih rank Premium")
                             .required(true)
@@ -332,6 +335,34 @@ pub fn build_ecosystem_commands() -> Vec<Command> {
                     ),
             )
             .option(SubCommandBuilder::new("invoices", "Lihat invoice Premium milikmu"))
+            .option(
+                SubCommandBuilder::new("grant", "[Admin] Aktifkan Premium langsung ke akun Discord")
+                    .option(UserBuilder::new("user", "Target user Discord").required(true))
+                    .option(
+                        StringBuilder::new("tier", "Pilih rank Premium")
+                            .required(true)
+                            .choices([
+                                ("Basic — $2 / 30 hari", "basic"),
+                                ("Pro — $5 / 30 hari", "pro"),
+                                ("Elite — $10 / 30 hari", "elite"),
+                            ]),
+                    )
+                    .option(
+                        IntegerBuilder::new("days", "Durasi dalam hari (default: 30)")
+                            .min_value(1)
+                            .max_value(3650),
+                    ),
+            )
+            .option(
+                SubCommandBuilder::new("approve", "[Admin] Setujui invoice QRIS & aktifkan Premium")
+                    .option(IntegerBuilder::new("invoice_id", "Nomor ID invoice").required(true).min_value(1)),
+            )
+            .option(
+                SubCommandBuilder::new("reject", "[Admin] Tolak invoice QRIS")
+                    .option(IntegerBuilder::new("invoice_id", "Nomor ID invoice").required(true).min_value(1))
+                    .option(StringBuilder::new("note", "Catatan alasan penolakan (opsional)")),
+            )
+            .option(SubCommandBuilder::new("pending", "[Admin] Lihat daftar invoice QRIS yang menunggu review"))
             .build(),
 
         CommandBuilder::new(
@@ -392,15 +423,31 @@ fn sub_user_id(opts: &[CommandDataOption], name: &str) -> Option<String> {
     })
 }
 
+fn sub_resolved_user<'a>(
+    data: &'a CommandData,
+    opts: &[CommandDataOption],
+    name: &str,
+) -> Option<&'a twilight_model::user::User> {
+    let uid = opts.iter().find(|o| o.name == name).and_then(|o| {
+        if let CommandOptionValue::User(uid) = &o.value {
+            Some(*uid)
+        } else {
+            None
+        }
+    })?;
+    data.resolved.as_ref()?.users.get(&uid)
+}
+
 pub async fn handle_ecosystem_command(
-    db: &Database,
-    rpg_mgr: &RpgBattleManager,
+    ctx: &BotContext,
     _interaction: &Interaction,
     data: &CommandData,
     actor_id: &str,
     player: &Player,
     lang: Lang,
 ) -> VexoraResult<Option<InteractionResponse>> {
+    let db = &ctx.db;
+    let rpg_mgr = &ctx.rpg_battles;
     let (sub, opts) = subcommand_parts(data);
 
     let resp = match data.name.as_str() {
@@ -1115,23 +1162,14 @@ pub async fn handle_ecosystem_command(
                 let tier = PremiumTier::from_str(tier_raw)
                     .ok_or_else(|| VexoraError::Validation(tr(lang, "Invalid premium rank.", "Rank premium tidak valid.").into()))?;
                 let purchase = PremiumService::create_purchase(db, actor_id, tier).await?;
-                let (_, web_url) = views::support_urls();
-                let msg = match lang {
-                    Lang::En => format!(
-                        "🧾 Invoice **#{}** created for **{}** (${:.2}).\nPay via QRIS in the web dashboard **Premium** tab, upload your proof, and an admin will approve it.\n\nOpen: {}",
-                        purchase.id,
-                        tier.label(),
-                        purchase.amount_usd_cents as f64 / 100.0,
-                        web_url
-                    ),
-                    Lang::Id => format!(
-                        "🧾 Invoice **#{}** dibuat untuk **{}** (${:.2}).\nBayar via QRIS di tab **Premium** web dashboard, upload bukti, lalu admin akan menyetujui.\n\nBuka: {}",
-                        purchase.id,
-                        tier.label(),
-                        purchase.amount_usd_cents as f64 / 100.0,
-                        web_url
-                    ),
-                };
+                let http_notify = Arc::clone(&ctx.http);
+                let purchase_notify = purchase.clone();
+                tokio::spawn(async move {
+                    crate::notifications::notify_premium_qris_channel(http_notify, purchase_notify, None)
+                        .await;
+                });
+                let ch_url =
+                    crate::premium::proof_channel_url(ctx.proof_channel_guild_id.as_deref());
                 let purchases = PremiumService::list_user_purchases(db, actor_id, 5).await?;
                 let ent = PremiumService::active_entitlement(db, actor_id).await?;
                 let active = PremiumService::active_tier(db, actor_id).await;
@@ -1141,8 +1179,172 @@ pub async fn handle_ecosystem_command(
                     &purchases,
                     lang,
                 );
-                comps.push(v2_container(COLOR_SUCCESS, vec![v2_text(msg)]));
-                v2_response(comps)
+                comps.extend(ecosystem_views::render_premium_buy_v2(
+                    &purchase,
+                    tier.label(),
+                    &ch_url,
+                    lang,
+                ));
+                v2_response_with_attachments(comps, vec![views::support_qris_attachment()])
+            }
+            "grant" => {
+                if !ctx.is_admin(actor_id) {
+                    return Err(VexoraError::Validation(
+                        tr(
+                            lang,
+                            "Only bot admins (`ADMIN_USER_IDS`) can grant Premium directly.",
+                            "Hanya admin bot (`ADMIN_USER_IDS`) yang dapat menambahkan akun Premium.",
+                        )
+                        .into(),
+                    ));
+                }
+                let target_id = sub_user_id(opts, "user").ok_or_else(|| {
+                    VexoraError::Validation(
+                        tr(lang, "Target Discord user is required.", "User Discord target wajib diisi.").into(),
+                    )
+                })?;
+                if let Some(u) = sub_resolved_user(data, opts, "user") {
+                    let disp = crate::commands::user_display_name(u);
+                    let av = crate::commands::user_avatar_url(u);
+                    db.ensure_player(&target_id, &u.name, &disp, Some(&av)).await?;
+                } else if db.find_player(&target_id).await?.is_none() {
+                    db.ensure_player(&target_id, &target_id, &target_id, None).await?;
+                }
+                let tier_raw = sub_str(opts, "tier").unwrap_or("");
+                let tier = PremiumTier::from_str(tier_raw).ok_or_else(|| {
+                    VexoraError::Validation(tr(lang, "Invalid premium rank.", "Rank premium tidak valid.").into())
+                })?;
+                let days = sub_int(opts, "days").unwrap_or(30).clamp(1, 3650);
+                let ent = PremiumService::grant_tier(
+                    db,
+                    &target_id,
+                    tier,
+                    "admin_grant",
+                    days * 86_400,
+                )
+                .await?;
+                let _ = db
+                    .record_audit(
+                        actor_id,
+                        "admin:premium",
+                        "grant_tier",
+                        Some(&format!("user={target_id} tier={} days={days}", tier.as_str())),
+                    )
+                    .await;
+                let http_dm = Arc::clone(&ctx.http);
+                let target_dm = target_id.clone();
+                let tier_label = tier.label().to_string();
+                tokio::spawn(async move {
+                    crate::notifications::notify_premium_granted(
+                        http_dm,
+                        target_dm,
+                        tier_label,
+                        days,
+                    )
+                    .await;
+                });
+                let msg = match lang {
+                    Lang::En => format!(
+                        "👑 **Premium Granted!**\n• **Account:** <@{target_id}> (`{target_id}`)\n• **Tier:** **{}**\n• **Duration:** **{days} days**\n• **Expires:** <t:{}:R>",
+                        tier.label(),
+                        ent.expires_at
+                    ),
+                    Lang::Id => format!(
+                        "👑 **Akun Premium Berhasil Ditambahkan!**\n• **Akun:** <@{target_id}> (`{target_id}`)\n• **Paket:** **{}**\n• **Durasi:** **{days} hari**\n• **Berlaku sampai:** <t:{}:R>",
+                        tier.label(),
+                        ent.expires_at
+                    ),
+                };
+                v2_response(vec![v2_container(COLOR_SUCCESS, vec![v2_text(msg)])])
+            }
+            "approve" => {
+                if !ctx.is_admin(actor_id) {
+                    return Err(VexoraError::Validation(
+                        tr(
+                            lang,
+                            "Only bot admins (`ADMIN_USER_IDS`) can approve Premium invoices.",
+                            "Hanya admin bot (`ADMIN_USER_IDS`) yang dapat menyetujui invoice Premium.",
+                        )
+                        .into(),
+                    ));
+                }
+                let invoice_id = sub_int(opts, "invoice_id").ok_or_else(|| {
+                    VexoraError::Validation(tr(lang, "Invoice ID is required.", "Nomor invoice wajib diisi.").into())
+                })?;
+                let purchase = PremiumService::approve_purchase(db, invoice_id, actor_id).await?;
+                let _ = db
+                    .record_audit(
+                        actor_id,
+                        "admin:premium",
+                        "approve_purchase",
+                        Some(&format!("id={invoice_id} tier={}", purchase.tier)),
+                    )
+                    .await;
+                let http_dm = Arc::clone(&ctx.http);
+                let p_dm = purchase.clone();
+                tokio::spawn(async move {
+                    crate::notifications::notify_premium_decision(http_dm, p_dm).await;
+                });
+                let msg = match lang {
+                    Lang::En => format!(
+                        "✅ **Invoice #{} approved!** <@{}> now has **{}** Premium for **30 days**.",
+                        purchase.id, purchase.user_id, purchase.tier
+                    ),
+                    Lang::Id => format!(
+                        "✅ **Invoice #{} disetujui!** <@{}> sekarang aktif **{}** Premium selama **30 hari**.",
+                        purchase.id, purchase.user_id, purchase.tier
+                    ),
+                };
+                v2_response(vec![v2_container(COLOR_SUCCESS, vec![v2_text(msg)])])
+            }
+            "reject" => {
+                if !ctx.is_admin(actor_id) {
+                    return Err(VexoraError::Validation(
+                        tr(
+                            lang,
+                            "Only bot admins (`ADMIN_USER_IDS`) can reject Premium invoices.",
+                            "Hanya admin bot (`ADMIN_USER_IDS`) yang dapat menolak invoice Premium.",
+                        )
+                        .into(),
+                    ));
+                }
+                let invoice_id = sub_int(opts, "invoice_id").ok_or_else(|| {
+                    VexoraError::Validation(tr(lang, "Invoice ID is required.", "Nomor invoice wajib diisi.").into())
+                })?;
+                let note = sub_str(opts, "note");
+                let purchase = PremiumService::reject_purchase(db, invoice_id, actor_id, note).await?;
+                let _ = db
+                    .record_audit(
+                        actor_id,
+                        "admin:premium",
+                        "reject_purchase",
+                        Some(&format!("id={invoice_id}")),
+                    )
+                    .await;
+                let http_dm = Arc::clone(&ctx.http);
+                let p_dm = purchase.clone();
+                tokio::spawn(async move {
+                    crate::notifications::notify_premium_decision(http_dm, p_dm).await;
+                });
+                let msg = match lang {
+                    Lang::En => format!("❌ **Invoice #{} rejected.**", purchase.id),
+                    Lang::Id => format!("❌ **Invoice #{} ditolak.**", purchase.id),
+                };
+                v2_response(vec![v2_container(COLOR_PURPLE, vec![v2_text(msg)])])
+            }
+            "pending" => {
+                if !ctx.is_admin(actor_id) {
+                    return Err(VexoraError::Validation(
+                        tr(
+                            lang,
+                            "Only bot admins (`ADMIN_USER_IDS`) can view pending invoices.",
+                            "Hanya admin bot (`ADMIN_USER_IDS`) yang dapat melihat antrean invoice QRIS.",
+                        )
+                        .into(),
+                    ));
+                }
+                let pending = PremiumService::list_pending_purchases(db).await?;
+                v2_response(ecosystem_views::render_premium_pending_v2(&pending, lang))
             }
             _ => {
                 let active = PremiumService::active_tier(db, actor_id).await;
@@ -1152,7 +1354,20 @@ pub async fn handle_ecosystem_command(
 
         "vote" => {
             let active = PremiumService::active_tier(db, actor_id).await;
-            v2_response(ecosystem_views::render_vote_v2(active.as_ref(), None, lang))
+            let ent = PremiumService::active_entitlement(db, actor_id).await?;
+            let notice = ent.as_ref().map(|e| {
+                let secs = (e.expires_at - crate::utils::now_unix()).max(0);
+                let dur = crate::utils::format_duration_lang(secs, lang);
+                match lang {
+                    Lang::En => format!("⏳ Active for another **{dur}** (`{}`)", e.source),
+                    Lang::Id => format!("⏳ Aktif selama **{dur}** lagi (`{}`)", e.source),
+                }
+            });
+            v2_response(ecosystem_views::render_vote_v2(
+                active.as_ref(),
+                notice.as_deref(),
+                lang,
+            ))
         },
 
         _ => return Ok(None),

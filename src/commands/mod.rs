@@ -2,14 +2,12 @@ pub mod ecosystem_cmds;
 pub mod ecosystem_views;
 pub mod views;
 
-use crate::cache::CacheService;
 use crate::database::Database;
 use crate::economy::EconomyService;
 use crate::games::{launch_solo_game, render_session, session::PlayerInfo};
+use crate::handlers::BotContext;
 use crate::leveling::LevelingService;
 use crate::models::{GameId, LeaderboardCategory, VexoraError, VexoraResult};
-use crate::rpg::RpgBattleManager;
-use crate::systems::MultiplayerManager;
 use crate::utils::formatting::format_coins;
 use crate::utils::theme::{
     COLOR_BLUE, COLOR_SUCCESS, v2_container, v2_ephemeral, v2_response,
@@ -35,9 +33,7 @@ use twilight_util::builder::command::{
     UserBuilder,
 };
 
-use crate::games::session::GameManager;
-
-/// Builds all 11 global/guild Slash Commands required by Vexora.
+/// Builds all Slash Commands required by Vexora.
 pub fn build_commands() -> Vec<Command> {
     let game_choices: Vec<(&str, &str)> = GameId::ALL
         .into_iter()
@@ -322,14 +318,15 @@ fn opt_user<'a>(data: &'a CommandData, name: &str) -> Option<&'a User> {
 }
 
 pub async fn handle_slash_command(
-    db: &Database,
-    cache: &CacheService,
-    games: &GameManager,
-    mp: &MultiplayerManager,
-    rpg_mgr: &RpgBattleManager,
+    ctx: &BotContext,
     interaction: &Interaction,
     data: &CommandData,
 ) -> VexoraResult<InteractionResponse> {
+    let db = &ctx.db;
+    let cache = &ctx.cache;
+    let games = &ctx.games;
+    let mp = &ctx.multiplayer;
+
     let actor = interaction
         .author()
         .ok_or_else(|| VexoraError::Internal("User tidak ditemukan.".into()))?;
@@ -343,7 +340,7 @@ pub async fn handle_slash_command(
     let lang = db.get_user_language_cached(cache, &actor_id).await;
 
     if let Some(eco_resp) =
-        ecosystem_cmds::handle_ecosystem_command(db, rpg_mgr, interaction, data, &actor_id, &player, lang)
+        ecosystem_cmds::handle_ecosystem_command(ctx, interaction, data, &actor_id, &player, lang)
             .await?
     {
         return Ok(eco_resp);
