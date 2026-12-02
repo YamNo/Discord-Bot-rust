@@ -64,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
     let http = Arc::new(
         HttpClient::builder()
             .token(token.clone())
-            .timeout(std::time::Duration::from_secs(6))
+            .timeout(std::time::Duration::from_secs(20))
             .build(),
     );
 

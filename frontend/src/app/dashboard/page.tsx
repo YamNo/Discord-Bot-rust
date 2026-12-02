@@ -621,14 +621,14 @@ export default function DashboardPage() {
       )}
 
       {tab === "premium" && (
-        <PremiumPanel data={data.prem} tiers={data.premTiers} onRefresh={loadTabData} notify={notify} lang={lang} />
+        <PremiumPanel auth={auth} data={data.prem} tiers={data.premTiers} onRefresh={loadTabData} notify={notify} lang={lang} />
       )}
 
       {tab === "server" && <ServerAdminPanels mode="server" auth={auth} notify={notify} />}
       {tab === "admin" && auth.is_admin && (
         <div className="space-y-6">
           <ServerAdminPanels mode="admin" auth={auth} notify={notify} />
-          <AdminPremiumPanel notify={notify} />
+          <AdminPremiumPanel auth={auth} notify={notify} />
         </div>
       )}
     </div>

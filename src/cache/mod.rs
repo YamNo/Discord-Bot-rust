@@ -3,9 +3,19 @@ use dashmap::DashMap;
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use tokio::sync::broadcast;
 use tracing::{info, warn};
+
+/// Ringkasan server Discord yang sudah di-join oleh bot.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BotGuildInfo {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<String>,
+}
 
 /// Real-time WebSocket event broadcast across Bot and VEXORA Web Dashboard.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,6 +62,8 @@ pub struct CacheService {
     local_ttl: Arc<DashMap<String, (String, i64)>>,
     csrf_states: Arc<DashMap<String, i64>>,
     user_langs: Arc<DashMap<String, Lang>>,
+    bot_guilds: Arc<DashMap<String, BotGuildInfo>>,
+    bot_guilds_synced_at: Arc<AtomicI64>,
     pub events_tx: broadcast::Sender<RealtimeEvent>,
 }
 
@@ -97,6 +109,8 @@ impl CacheService {
             local_ttl: Arc::new(DashMap::new()),
             csrf_states: Arc::new(DashMap::new()),
             user_langs: Arc::new(DashMap::new()),
+            bot_guilds: Arc::new(DashMap::new()),
+            bot_guilds_synced_at: Arc::new(AtomicI64::new(0)),
             events_tx,
         }
     }
@@ -219,5 +233,47 @@ impl CacheService {
                 true
             }
         }
+    }
+
+    /// Mencatat / memperbarui satu server Discord tempat bot bergabung.
+    pub fn upsert_bot_guild(&self, guild: BotGuildInfo) {
+        self.bot_guilds.insert(guild.id.clone(), guild);
+        self.bot_guilds_synced_at.store(now_unix(), Ordering::Relaxed);
+    }
+
+    /// Menghapus server Discord ketika bot keluar / di-kick.
+    pub fn remove_bot_guild(&self, guild_id: &str) {
+        self.bot_guilds.remove(guild_id);
+        self.bot_guilds_synced_at.store(now_unix(), Ordering::Relaxed);
+    }
+
+    /// Menyinkronkan daftar lengkap server tempat bot bergabung.
+    pub fn replace_bot_guilds(&self, guilds: Vec<BotGuildInfo>) {
+        let keep_ids: HashSet<String> = guilds.iter().map(|g| g.id.clone()).collect();
+        self.bot_guilds.retain(|id, _| keep_ids.contains(id));
+        for g in guilds {
+            self.bot_guilds.insert(g.id.clone(), g);
+        }
+        self.bot_guilds_synced_at.store(now_unix(), Ordering::Relaxed);
+    }
+
+    /// Mengembalikan daftar server tempat bot bergabung (urut abjad nama).
+    pub fn list_bot_guilds(&self) -> Vec<BotGuildInfo> {
+        let mut list: Vec<BotGuildInfo> = self.bot_guilds.iter().map(|e| e.value().clone()).collect();
+        list.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        list
+    }
+
+    pub fn bot_guilds_synced_at(&self) -> i64 {
+        self.bot_guilds_synced_at.load(Ordering::Relaxed)
+    }
+
+    pub fn is_bot_in_guild(&self, guild_id: &str) -> bool {
+        self.bot_guilds.contains_key(guild_id)
     }
 }

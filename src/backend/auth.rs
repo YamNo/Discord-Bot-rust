@@ -1,4 +1,5 @@
 use crate::backend::{ApiError, AppState};
+use crate::cache::BotGuildInfo;
 use crate::utils::now_unix;
 use axum::{
     Json,
@@ -263,13 +264,15 @@ struct DiscordMeResp {
     avatar: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct DiscordGuildSummary {
     pub id: String,
     pub name: String,
     pub icon: Option<String>,
     pub owner: Option<bool>,
     pub permissions: Option<String>,
+    #[serde(default)]
+    pub bot_joined: bool,
 }
 
 pub async fn oauth_callback(
@@ -509,6 +512,52 @@ pub async fn dev_login(
     Ok(resp)
 }
 
+const BOT_GUILDS_SYNC_TTL_SECS: i64 = 60;
+
+/// Membaca daftar server Discord tempat bot benar-benar join (gateway cache + REST sync berkala).
+pub async fn sync_and_list_bot_guilds(state: &AppState) -> Vec<BotGuildInfo> {
+    let cached = state.cache.list_bot_guilds();
+    let age = now_unix() - state.cache.bot_guilds_synced_at();
+    if !cached.is_empty() && age < BOT_GUILDS_SYNC_TTL_SECS {
+        return cached;
+    }
+
+    let Some(discord_http) = state.discord_http.as_ref() else {
+        return cached;
+    };
+
+    let mut fetched = Vec::new();
+    let mut after: Option<twilight_model::id::Id<twilight_model::id::marker::GuildMarker>> = None;
+
+    for _page in 0..5 {
+        let mut req = discord_http.current_user_guilds().limit(200);
+        if let Some(after_id) = after {
+            req = req.after(after_id);
+        }
+        let Ok(resp) = req.await else {
+            return cached;
+        };
+        let Ok(page_guilds) = resp.models().await else {
+            return cached;
+        };
+        let count = page_guilds.len();
+        after = page_guilds.last().map(|g| g.id);
+        for g in page_guilds {
+            fetched.push(BotGuildInfo {
+                id: g.id.to_string(),
+                name: g.name,
+                icon: g.icon.map(|i| i.to_string()),
+            });
+        }
+        if count < 200 || after.is_none() {
+            break;
+        }
+    }
+
+    state.cache.replace_bot_guilds(fetched);
+    state.cache.list_bot_guilds()
+}
+
 pub async fn auth_me(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -521,7 +570,9 @@ pub async fn auth_me(
             "is_admin": false,
             "oauth_configured": oauth_configured,
             "dev_auth_enabled": state.dev_auth_enabled,
-            "managed_guilds": []
+            "guilds": [],
+            "managed_guilds": [],
+            "bot_guilds": []
         })));
     };
     let Some(user) = verify_session(&state.session_secret, &token) else {
@@ -531,7 +582,9 @@ pub async fn auth_me(
             "is_admin": false,
             "oauth_configured": oauth_configured,
             "dev_auth_enabled": state.dev_auth_enabled,
-            "managed_guilds": []
+            "guilds": [],
+            "managed_guilds": [],
+            "bot_guilds": []
         })));
     };
 
@@ -541,20 +594,47 @@ pub async fn auth_me(
             .fetch_optional(&state.db.pool)
             .await?;
 
-    let managed_guilds: Vec<DiscordGuildSummary> = guilds_raw
+    let all_bot_guilds = sync_and_list_bot_guilds(&state).await;
+    let bot_guild_ids: HashSet<&str> = all_bot_guilds.iter().map(|g| g.id.as_str()).collect();
+    let is_admin = state.is_admin(&user.user_id);
+
+    let mut all_guilds: Vec<DiscordGuildSummary> = guilds_raw
         .and_then(|(raw,)| serde_json::from_str::<Vec<DiscordGuildSummary>>(&raw).ok())
-        .unwrap_or_default()
-        .into_iter()
+        .unwrap_or_default();
+
+    for g in &mut all_guilds {
+        g.bot_joined = bot_guild_ids.contains(g.id.as_str());
+    }
+
+    let managed_guilds: Vec<DiscordGuildSummary> = all_guilds
+        .iter()
         .filter(|g| has_manage_guild_perm(g))
+        .cloned()
         .collect();
+
+    let bot_guilds_out: Vec<BotGuildInfo> = if is_admin {
+        all_bot_guilds
+    } else {
+        all_guilds
+            .iter()
+            .filter(|g| g.bot_joined)
+            .map(|g| BotGuildInfo {
+                id: g.id.clone(),
+                name: g.name.clone(),
+                icon: g.icon.clone(),
+            })
+            .collect()
+    };
 
     Ok(Json(serde_json::json!({
         "authenticated": true,
-        "is_admin": state.is_admin(&user.user_id),
+        "is_admin": is_admin,
         "oauth_configured": oauth_configured,
         "dev_auth_enabled": state.dev_auth_enabled,
         "user": user,
+        "guilds": all_guilds,
         "managed_guilds": managed_guilds,
+        "bot_guilds": bot_guilds_out,
     })))
 }
 

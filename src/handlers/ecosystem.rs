@@ -11,12 +11,14 @@ use crate::progression::{BattlePassService, EventService, PrestigeService, Quest
 use crate::rpg::RpgService;
 use crate::tournaments::TournamentService;
 use crate::utils::formatting::format_coins;
-use crate::utils::theme::{COLOR_PURPLE, v2_container, v2_modal, v2_response, v2_text, v2_update};
+use crate::utils::theme::{
+    COLOR_PURPLE, embed_update, v2_container, v2_modal, v2_response, v2_text, v2_update,
+};
 use crate::utils::{Lang, tr};
 use std::sync::Arc;
 use twilight_model::{
     application::interaction::{Interaction, message_component::MessageComponentInteractionData},
-    channel::message::component::TextInputStyle,
+    channel::message::{MessageFlags, component::TextInputStyle},
 };
 
 /// Returns `None` when top.gg REST credentials are absent, `Some(Ok(true/false))` with the grant
@@ -174,15 +176,32 @@ pub async fn handle_eco_component(
         tokio::spawn(async move {
             crate::notifications::notify_premium_decision(http_dm, p_dm).await;
         });
-        let subtitle = format!("✅ **Disetujui oleh <@{user_id}>** — Premium 30 hari aktif!");
-        ctx.respond(
-            interaction,
-            &v2_update(crate::notifications::render_premium_invoice_notice_v2(
+        let duration_label = if crate::premium::PremiumTier::from_str(&purchase.tier)
+            .is_some_and(|t| t.is_permanent())
+        {
+            "Permanent"
+        } else {
+            "30 hari"
+        };
+        let subtitle = format!("✅ **Disetujui oleh <@{user_id}>** — Premium aktif ({duration_label})!");
+        let is_v2 = interaction
+            .message
+            .as_ref()
+            .and_then(|m| m.flags)
+            .is_some_and(|f| f.contains(MessageFlags::IS_COMPONENTS_V2));
+        let resp = if is_v2 {
+            v2_update(crate::notifications::render_premium_invoice_notice_v2(
                 &purchase,
                 Some(&subtitle),
-            )),
-        )
-        .await;
+            ))
+        } else {
+            embed_update(vec![crate::notifications::render_premium_invoice_embed(
+                &purchase,
+                Some(&subtitle),
+                None,
+            )])
+        };
+        ctx.respond(interaction, &resp).await;
         return Ok(true);
     }
     if let Some(rest) = cid.strip_prefix("eco:prem:reject:") {
@@ -221,14 +240,24 @@ pub async fn handle_eco_component(
             crate::notifications::notify_premium_decision(http_dm, p_dm).await;
         });
         let subtitle = format!("❌ **Ditolak oleh <@{user_id}>**");
-        ctx.respond(
-            interaction,
-            &v2_update(crate::notifications::render_premium_invoice_notice_v2(
+        let is_v2 = interaction
+            .message
+            .as_ref()
+            .and_then(|m| m.flags)
+            .is_some_and(|f| f.contains(MessageFlags::IS_COMPONENTS_V2));
+        let resp = if is_v2 {
+            v2_update(crate::notifications::render_premium_invoice_notice_v2(
                 &purchase,
                 Some(&subtitle),
-            )),
-        )
-        .await;
+            ))
+        } else {
+            embed_update(vec![crate::notifications::render_premium_invoice_embed(
+                &purchase,
+                Some(&subtitle),
+                None,
+            )])
+        };
+        ctx.respond(interaction, &resp).await;
         return Ok(true);
     }
 

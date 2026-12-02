@@ -8,12 +8,34 @@ pub mod topgg;
 /// Default Discord channel ID where QRIS buyers send payment proof.
 pub const DEFAULT_PROOF_CHANNEL_ID: &str = "1577309391462334514";
 
-/// Premium subscription duration for one manual purchase (30 days).
+/// Premium subscription duration for one standard purchase (30 days).
 pub const PREMIUM_PERIOD_SECS: i64 = 30 * 86_400;
+/// Duration stored for Permanent tiers (100 years).
+pub const PREMIUM_PERMANENT_SECS: i64 = 100 * 365 * 86_400;
+/// Threshold above which an entitlement is considered Permanent / Lifetime.
+pub const PERMANENT_THRESHOLD_SECS: i64 = 50 * 365 * 86_400;
 /// top.gg vote grants Basic Premium for this long.
 pub const VOTE_BONUS_SECS: i64 = 3_600;
 /// Minimum spacing between counted top.gg votes (top.gg itself allows one vote per 12h).
 pub const VOTE_COOLDOWN_SECS: i64 = 12 * 3_600;
+
+/// Returns configured `(paypal_me_url, paypal_email)` from environment variables.
+pub fn paypal_info() -> (Option<String>, Option<String>) {
+    let url = std::env::var("PAYPAL_ME_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let email = std::env::var("PAYPAL_EMAIL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    (url, email)
+}
+
+/// Returns `true` if the entitlement duration represents a Permanent / Lifetime rank.
+pub fn is_permanent_entitlement(ent: &PremiumEntitlement) -> bool {
+    ent.expires_at - ent.starts_at >= PERMANENT_THRESHOLD_SECS
+}
 
 /// Returns the configured Discord channel ID for QRIS transfer proof submissions.
 pub fn proof_channel_id() -> String {
@@ -73,6 +95,11 @@ pub struct PremiumTierDef {
     pub rank: i64,
     pub name: &'static str,
     pub price_usd_cents: i64,
+    pub price_idr: i64,
+    pub admin_fee_idr: i64,
+    pub total_idr: i64,
+    pub duration_days: Option<i64>,
+    pub is_permanent: bool,
     pub xp_multiplier: f64,
     pub coin_multiplier: f64,
     pub daily_bonus: i64,
@@ -84,6 +111,7 @@ pub struct PremiumTierDef {
 pub struct PremiumPurchase {
     pub id: i64,
     pub user_id: String,
+    pub guild_id: Option<String>,
     pub tier: String,
     pub amount_usd_cents: i64,
     pub status: String,
@@ -99,6 +127,7 @@ pub struct PremiumPurchase {
 pub struct PremiumEntitlement {
     pub id: i64,
     pub user_id: String,
+    pub guild_id: Option<String>,
     pub tier: String,
     pub source: String,
     pub purchase_id: Option<i64>,
@@ -126,6 +155,10 @@ impl PremiumTier {
         }
     }
 
+    pub const fn is_permanent(self) -> bool {
+        matches!(self, Self::Elite)
+    }
+
     pub fn from_str(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "basic" => Some(Self::Basic),
@@ -146,6 +179,11 @@ impl PremiumService {
                 rank: 1,
                 name: "Basic",
                 price_usd_cents: 200,
+                price_idr: 32_000,
+                admin_fee_idr: 2_000,
+                total_idr: 34_000,
+                duration_days: Some(30),
+                is_permanent: false,
                 xp_multiplier: 1.10,
                 coin_multiplier: 1.10,
                 daily_bonus: 500,
@@ -161,6 +199,11 @@ impl PremiumService {
                 rank: 2,
                 name: "Pro",
                 price_usd_cents: 500,
+                price_idr: 80_000,
+                admin_fee_idr: 3_000,
+                total_idr: 83_000,
+                duration_days: Some(30),
+                is_permanent: false,
                 xp_multiplier: 1.25,
                 coin_multiplier: 1.25,
                 daily_bonus: 1_500,
@@ -176,11 +219,17 @@ impl PremiumService {
                 rank: 3,
                 name: "Elite",
                 price_usd_cents: 1_000,
+                price_idr: 160_000,
+                admin_fee_idr: 5_000,
+                total_idr: 165_000,
+                duration_days: None,
+                is_permanent: true,
                 xp_multiplier: 1.50,
                 coin_multiplier: 1.50,
                 daily_bonus: 3_000,
                 badge: "👑 Elite",
                 perks: &[
+                    "Permanent / Lifetime access (no expiry!)",
                     "+50% XP & Coins from every mini-game",
                     "+3,000 bonus Coins on /daily",
                     "Elite badge, early event access & priority support",
@@ -194,19 +243,34 @@ impl PremiumService {
         Self::tiers().into_iter().find(|t| t.tier == tier.as_str())
     }
 
-    /// Returns the highest active entitlement for the user, if any.
-    pub async fn active_entitlement(
+    /// Returns the highest active entitlement for a server (`guild_id`) and/or personal fallback (`user_id`).
+    pub async fn active_entitlement_for(
         db: &Database,
-        user_id: &str,
+        guild_id: Option<&str>,
+        user_id: Option<&str>,
     ) -> VexoraResult<Option<PremiumEntitlement>> {
         let now = now_unix();
-        let rows = sqlx::query_as::<_, PremiumEntitlement>(
-            "SELECT * FROM premium_entitlements WHERE user_id = ? AND expires_at > ? ORDER BY expires_at DESC",
-        )
-        .bind(user_id)
-        .bind(now)
-        .fetch_all(&db.pool)
-        .await?;
+        let mut rows: Vec<PremiumEntitlement> = Vec::new();
+        if let Some(gid) = guild_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let server_rows = sqlx::query_as::<_, PremiumEntitlement>(
+                "SELECT * FROM premium_entitlements WHERE guild_id = ? AND expires_at > ? ORDER BY expires_at DESC",
+            )
+            .bind(gid)
+            .bind(now)
+            .fetch_all(&db.pool)
+            .await?;
+            rows.extend(server_rows);
+        }
+        if let Some(uid) = user_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let personal_rows = sqlx::query_as::<_, PremiumEntitlement>(
+                "SELECT * FROM premium_entitlements WHERE (guild_id IS NULL OR guild_id = '') AND user_id = ? AND expires_at > ? ORDER BY expires_at DESC",
+            )
+            .bind(uid)
+            .bind(now)
+            .fetch_all(&db.pool)
+            .await?;
+            rows.extend(personal_rows);
+        }
         Ok(rows.into_iter().max_by_key(|r| {
             PremiumTier::from_str(&r.tier)
                 .map(|t| t as i64)
@@ -214,60 +278,137 @@ impl PremiumService {
         }))
     }
 
-    /// Returns the active premium tier (Basic when none active).
-    pub async fn active_tier(db: &Database, user_id: &str) -> Option<PremiumTierDef> {
-        Self::active_entitlement(db, user_id)
+    pub async fn active_tier_for(
+        db: &Database,
+        guild_id: Option<&str>,
+        user_id: Option<&str>,
+    ) -> Option<PremiumTierDef> {
+        Self::active_entitlement_for(db, guild_id, user_id)
             .await
             .ok()
             .flatten()
             .and_then(|e| Self::find_tier(&e.tier))
     }
 
-    /// `(xp_multiplier, coin_multiplier)` from the active premium tier (1.0 when inactive).
-    pub async fn reward_multipliers(db: &Database, user_id: &str) -> (f64, f64) {
-        match Self::active_tier(db, user_id).await {
+    /// `(xp_multiplier, coin_multiplier)` from active server/personal premium tier (1.0 when inactive).
+    pub async fn reward_multipliers_for(
+        db: &Database,
+        guild_id: Option<&str>,
+        user_id: &str,
+    ) -> (f64, f64) {
+        match Self::active_tier_for(db, guild_id, Some(user_id)).await {
             Some(t) => (t.xp_multiplier, t.coin_multiplier),
             None => (1.0, 1.0),
         }
     }
 
-    pub async fn daily_bonus(db: &Database, user_id: &str) -> i64 {
-        Self::active_tier(db, user_id)
+    pub async fn daily_bonus_for(
+        db: &Database,
+        guild_id: Option<&str>,
+        user_id: &str,
+    ) -> i64 {
+        Self::active_tier_for(db, guild_id, Some(user_id))
             .await
             .map(|t| t.daily_bonus)
             .unwrap_or(0)
     }
 
-    /// Inserts a new pending manual purchase. Only one open purchase per tier per user.
+    /// Returns the highest active personal entitlement for the user, if any.
+    pub async fn active_entitlement(
+        db: &Database,
+        user_id: &str,
+    ) -> VexoraResult<Option<PremiumEntitlement>> {
+        Self::active_entitlement_for(db, None, Some(user_id)).await
+    }
+
+    /// Returns the active personal premium tier, if any.
+    pub async fn active_tier(db: &Database, user_id: &str) -> Option<PremiumTierDef> {
+        Self::active_tier_for(db, None, Some(user_id)).await
+    }
+
+    /// `(xp_multiplier, coin_multiplier)` from the active personal premium tier (1.0 when inactive).
+    pub async fn reward_multipliers(db: &Database, user_id: &str) -> (f64, f64) {
+        Self::reward_multipliers_for(db, None, user_id).await
+    }
+
+    pub async fn daily_bonus(db: &Database, user_id: &str) -> i64 {
+        Self::daily_bonus_for(db, None, user_id).await
+    }
+
+    /// Inserts a new pending manual purchase (`qris` or `paypal`). Only one open purchase per tier per server/user.
     pub async fn create_purchase(
         db: &Database,
         user_id: &str,
         tier: PremiumTier,
     ) -> VexoraResult<PremiumPurchase> {
+        Self::create_purchase_for_server(db, user_id, None, tier, "qris").await
+    }
+
+    pub async fn create_purchase_with_method(
+        db: &Database,
+        user_id: &str,
+        tier: PremiumTier,
+        payment_method: &str,
+    ) -> VexoraResult<PremiumPurchase> {
+        Self::create_purchase_for_server(db, user_id, None, tier, payment_method).await
+    }
+
+    pub async fn create_purchase_for_server(
+        db: &Database,
+        user_id: &str,
+        guild_id: Option<&str>,
+        tier: PremiumTier,
+        payment_method: &str,
+    ) -> VexoraResult<PremiumPurchase> {
+        let method = match payment_method.trim().to_ascii_lowercase().as_str() {
+            "paypal" => "paypal",
+            "qris" | "" => "qris",
+            _ => {
+                return Err(VexoraError::Validation(
+                    "Metode pembayaran harus QRIS atau PayPal.".into(),
+                ));
+            }
+        };
+        let normalized_guild = guild_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         let def = Self::find_tier(tier.as_str())
             .ok_or_else(|| VexoraError::Validation("Rank premium tidak valid.".into()))?;
-        let open: Option<(i64,)> = sqlx::query_as(
-            "SELECT id FROM premium_purchases WHERE user_id = ? AND tier = ? AND status IN ('pending_payment', 'submitted')",
-        )
-        .bind(user_id)
-        .bind(def.tier)
-        .fetch_optional(&db.pool)
-        .await?;
+        let open: Option<(i64,)> = if let Some(gid) = &normalized_guild {
+            sqlx::query_as(
+                "SELECT id FROM premium_purchases WHERE guild_id = ? AND tier = ? AND status IN ('pending_payment', 'submitted')",
+            )
+            .bind(gid)
+            .bind(def.tier)
+            .fetch_optional(&db.pool)
+            .await?
+        } else {
+            sqlx::query_as(
+                "SELECT id FROM premium_purchases WHERE user_id = ? AND (guild_id IS NULL OR guild_id = '') AND tier = ? AND status IN ('pending_payment', 'submitted')",
+            )
+            .bind(user_id)
+            .bind(def.tier)
+            .fetch_optional(&db.pool)
+            .await?
+        };
         if open.is_some() {
             return Err(VexoraError::Validation(
-                "Kamu masih punya invoice premium yang belum diselesaikan untuk rank ini.".into(),
+                "Masih ada invoice premium yang belum diselesaikan untuk rank ini di server tersebut.".into(),
             ));
         }
         let now = now_unix();
         let res = sqlx::query(
             r#"
-            INSERT INTO premium_purchases (user_id, tier, amount_usd_cents, status, payment_method, created_at, updated_at)
-            VALUES (?, ?, ?, 'pending_payment', 'qris', ?, ?)
+            INSERT INTO premium_purchases (user_id, guild_id, tier, amount_usd_cents, status, payment_method, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'pending_payment', ?, ?, ?)
             "#,
         )
         .bind(user_id)
+        .bind(&normalized_guild)
         .bind(def.tier)
         .bind(def.price_usd_cents)
+        .bind(method)
         .bind(now)
         .bind(now)
         .execute(&db.pool)
@@ -298,6 +439,21 @@ impl PremiumService {
         Ok(rows)
     }
 
+    pub async fn list_server_purchases(
+        db: &Database,
+        guild_id: &str,
+        limit: i64,
+    ) -> VexoraResult<Vec<PremiumPurchase>> {
+        let rows = sqlx::query_as::<_, PremiumPurchase>(
+            "SELECT * FROM premium_purchases WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?",
+        )
+        .bind(guild_id.trim())
+        .bind(limit)
+        .fetch_all(&db.pool)
+        .await?;
+        Ok(rows)
+    }
+
     pub async fn list_pending_purchases(db: &Database) -> VexoraResult<Vec<PremiumPurchase>> {
         let rows = sqlx::query_as::<_, PremiumPurchase>(
             "SELECT * FROM premium_purchases WHERE status IN ('pending_payment', 'submitted') ORDER BY created_at ASC",
@@ -307,11 +463,21 @@ impl PremiumService {
         Ok(rows)
     }
 
-    /// Stores payment proof (e.g. QRIS reference/URL) so an admin can review it.
+    /// Stores payment proof (and optional target Server ID) so an admin can review it.
     pub async fn submit_proof(
         db: &Database,
         purchase_id: i64,
         user_id: &str,
+        proof: &str,
+    ) -> VexoraResult<PremiumPurchase> {
+        Self::submit_proof_with_server(db, purchase_id, user_id, None, proof).await
+    }
+
+    pub async fn submit_proof_with_server(
+        db: &Database,
+        purchase_id: i64,
+        user_id: &str,
+        guild_id: Option<&str>,
         proof: &str,
     ) -> VexoraResult<PremiumPurchase> {
         let purchase = Self::get_purchase(db, purchase_id).await?;
@@ -329,10 +495,16 @@ impl PremiumService {
                 "Bukti pembayaran harus 1-500 karakter.".into(),
             ));
         }
+        let next_guild = guild_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or(purchase.guild_id);
         sqlx::query(
-            "UPDATE premium_purchases SET proof = ?, status = 'submitted', updated_at = ? WHERE id = ?",
+            "UPDATE premium_purchases SET proof = ?, guild_id = ?, status = 'submitted', updated_at = ? WHERE id = ?",
         )
         .bind(proof)
+        .bind(next_guild)
         .bind(now_unix())
         .bind(purchase_id)
         .execute(&db.pool)
@@ -370,17 +542,23 @@ impl PremiumService {
                 "Invoice ini sudah diproses oleh admin lain.".into(),
             ));
         }
+        let grant_secs = if tier.is_permanent() {
+            PREMIUM_PERMANENT_SECS
+        } else {
+            PREMIUM_PERIOD_SECS
+        };
         sqlx::query(
             r#"
-            INSERT INTO premium_entitlements (user_id, tier, source, purchase_id, starts_at, expires_at, created_at)
-            VALUES (?, ?, 'purchase', ?, ?, ?, ?)
+            INSERT INTO premium_entitlements (user_id, guild_id, tier, source, purchase_id, starts_at, expires_at, created_at)
+            VALUES (?, ?, ?, 'purchase', ?, ?, ?, ?)
             "#,
         )
         .bind(&purchase.user_id)
+        .bind(&purchase.guild_id)
         .bind(tier.as_str())
         .bind(purchase_id)
         .bind(now)
-        .bind(now + PREMIUM_PERIOD_SECS)
+        .bind(now + grant_secs)
         .bind(now)
         .execute(&mut *tx)
         .await?;
@@ -389,7 +567,12 @@ impl PremiumService {
             &purchase.user_id,
             "premium_purchase",
             0,
-            Some(&format!("tier={} usd={}", tier.as_str(), purchase.amount_usd_cents)),
+            Some(&format!(
+                "tier={} guild={} usd={}",
+                tier.as_str(),
+                purchase.guild_id.as_deref().unwrap_or("personal"),
+                purchase.amount_usd_cents
+            )),
         )
         .await?;
         tx.commit().await?;
@@ -418,7 +601,7 @@ impl PremiumService {
         Self::get_purchase(db, purchase_id).await
     }
 
-    /// Grants a premium entitlement directly (admin gift, vote bonus, etc.).
+    /// Grants a premium entitlement directly to a server (`guild_id`) or personal user (`None`).
     pub async fn grant_tier(
         db: &Database,
         user_id: &str,
@@ -426,14 +609,30 @@ impl PremiumService {
         source: &str,
         duration_secs: i64,
     ) -> VexoraResult<PremiumEntitlement> {
+        Self::grant_tier_for_server(db, user_id, None, tier, source, duration_secs).await
+    }
+
+    pub async fn grant_tier_for_server(
+        db: &Database,
+        user_id: &str,
+        guild_id: Option<&str>,
+        tier: PremiumTier,
+        source: &str,
+        duration_secs: i64,
+    ) -> VexoraResult<PremiumEntitlement> {
         let now = now_unix();
+        let normalized_guild = guild_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         let res = sqlx::query(
             r#"
-            INSERT INTO premium_entitlements (user_id, tier, source, purchase_id, starts_at, expires_at, created_at)
-            VALUES (?, ?, ?, NULL, ?, ?, ?)
+            INSERT INTO premium_entitlements (user_id, guild_id, tier, source, purchase_id, starts_at, expires_at, created_at)
+            VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
             "#,
         )
         .bind(user_id)
+        .bind(&normalized_guild)
         .bind(tier.as_str())
         .bind(source)
         .bind(now)

@@ -273,6 +273,14 @@ pub fn v2_update_with_attachments(
         .build()
 }
 
+/// Builds a standard Embed `UpdateMessage` response clearing action rows.
+pub fn embed_update(embeds: Vec<Embed>) -> InteractionResponse {
+    UpdateMessageBuilder::new()
+        .embeds(embeds)
+        .components(Vec::<Component>::new())
+        .build()
+}
+
 /// Builds an ephemeral error card using Components V2.
 pub fn v2_error_ephemeral(title: &str, message: &str) -> InteractionResponse {
     v2_ephemeral(vec![v2_container(

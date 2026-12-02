@@ -17,6 +17,15 @@ impl EconomyService {
     }
 
     pub async fn claim_daily_lang(db: &Database, user_id: &str, lang: Lang) -> VexoraResult<EconomyReceipt> {
+        Self::claim_daily_in_guild(db, user_id, None, lang).await
+    }
+
+    pub async fn claim_daily_in_guild(
+        db: &Database,
+        user_id: &str,
+        guild_id: Option<&str>,
+        lang: Lang,
+    ) -> VexoraResult<EconomyReceipt> {
         let rem = db.remaining_cooldown(user_id, "daily").await?;
         if rem > 0 {
             return Err(VexoraError::CooldownActive {
@@ -37,7 +46,7 @@ impl EconomyService {
 
         let streak_bonus = ((new_streak - 1) * 60).min(600);
         let level_bonus = (player.level - 1) * 25;
-        let premium_bonus = crate::premium::PremiumService::daily_bonus(db, user_id).await;
+        let premium_bonus = crate::premium::PremiumService::daily_bonus_for(db, guild_id, user_id).await;
         let reward = 350 + streak_bonus + level_bonus + premium_bonus;
 
         let mut tx = db.pool.begin().await?;

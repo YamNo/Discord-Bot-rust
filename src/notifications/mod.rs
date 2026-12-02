@@ -1,6 +1,6 @@
 use crate::database::Database;
 use crate::models::{ServerSettings, VexoraError, VexoraResult};
-use crate::premium::{PremiumPurchase, PremiumTier, proof_channel_id};
+use crate::premium::{PremiumPurchase, PremiumService, PremiumTier, proof_channel_id};
 use crate::utils::now_unix;
 use crate::utils::theme::{
     COLOR_DANGER, COLOR_GOLD, COLOR_SUCCESS, v2_action_row, v2_btn, v2_container, v2_divider,
@@ -11,7 +11,7 @@ use tracing::warn;
 use twilight_http::Client as HttpClient;
 use twilight_model::{
     channel::message::{
-        MessageFlags,
+        Embed,
         component::{ButtonStyle, Component},
     },
     http::attachment::Attachment,
@@ -20,6 +20,7 @@ use twilight_model::{
         marker::{ChannelMarker, GuildMarker, UserMarker},
     },
 };
+use twilight_util::builder::embed::{EmbedBuilder, EmbedFooterBuilder, ImageSource};
 
 /// Sends a plain-text message to a channel. Errors are returned for caller-side logging only.
 pub async fn send_channel_message(
@@ -127,6 +128,137 @@ pub fn reminder_channel(settings: &ServerSettings) -> Option<Id<ChannelMarker>> 
         .and_then(parse_channel_id)
 }
 
+fn invoice_summary_parts(purchase: &PremiumPurchase, subtitle: Option<&str>) -> (String, u32, String) {
+    let tier_def = PremiumService::find_tier(&purchase.tier);
+    let tier_label = tier_def
+        .as_ref()
+        .map(|t| t.badge.to_string())
+        .unwrap_or_else(|| purchase.tier.to_uppercase());
+    let duration_txt = if tier_def.as_ref().is_some_and(|t| t.is_permanent) {
+        "Permanent".to_string()
+    } else {
+        "30 hari".to_string()
+    };
+    let is_paypal = purchase.payment_method.eq_ignore_ascii_case("paypal");
+    let idr_txt = if is_paypal {
+        String::new()
+    } else {
+        tier_def
+            .as_ref()
+            .map(|t| {
+                format!(
+                    " / Rp {} (incl. admin/pajak Rp {})",
+                    crate::utils::formatting::format_coins(t.total_idr),
+                    crate::utils::formatting::format_coins(t.admin_fee_idr)
+                )
+            })
+            .unwrap_or_default()
+    };
+    let method_label = if is_paypal {
+        "PayPal"
+    } else {
+        "QRIS Indonesia"
+    };
+    let accent = match purchase.status.as_str() {
+        "approved" => COLOR_SUCCESS,
+        "rejected" => COLOR_DANGER,
+        _ => COLOR_GOLD,
+    };
+    let proof_text = purchase
+        .proof
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!("`{s}`"))
+        .unwrap_or_else(|| {
+            format!(
+                "_Menunggu bukti transfer — upload screenshot di dashboard atau kirim ke <#{}>_",
+                proof_channel_id()
+            )
+        });
+    let mut lines = vec![
+        subtitle
+            .map(ToString::to_string)
+            .unwrap_or_else(|| match purchase.status.as_str() {
+                "submitted" => format!("📩 **Bukti {method_label} dikirim** — menunggu verifikasi admin."),
+                "approved" => format!("✅ **Pembayaran disetujui** — Premium aktif ({duration_txt})!"),
+                "rejected" => "❌ **Pembayaran ditolak**.".into(),
+                _ => format!("💳 **Order {method_label} baru dibuat** — menunggu bukti transfer."),
+            }),
+        String::new(),
+        format!(
+            "• **Server:** `{}`",
+            purchase
+                .guild_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Personal")
+        ),
+        format!("• **Buyer:** <@{}> (`{}`)", purchase.user_id, purchase.user_id),
+        format!(
+            "• **Paket:** **{}** — **${:.2}**{} • **{}**",
+            tier_label,
+            purchase.amount_usd_cents as f64 / 100.0,
+            idr_txt,
+            duration_txt
+        ),
+        format!("• **Metode:** {method_label}"),
+        format!("• **Status:** `{}`", purchase.status),
+        format!("• **Bukti / Ref:** {proof_text}"),
+    ];
+    if let Some(note) = purchase.note.as_deref().filter(|s| !s.trim().is_empty()) {
+        lines.push(format!("• **Catatan Admin:** {note}"));
+    }
+    (format!("🧾 Premium Invoice #{}", purchase.id), accent, lines.join("\n"))
+}
+
+fn invoice_action_row(purchase: &PremiumPurchase) -> Option<Component> {
+    if !matches!(purchase.status.as_str(), "pending_payment" | "submitted") {
+        return None;
+    }
+    let approve_label = if PremiumTier::from_str(&purchase.tier).is_some_and(|t| t.is_permanent()) {
+        "✅ Approve (Permanent)"
+    } else {
+        "✅ Approve (30d)"
+    };
+    Some(v2_action_row(vec![
+        v2_btn(
+            format!("eco:prem:approve:{}", purchase.id),
+            approve_label,
+            ButtonStyle::Success,
+            false,
+        ),
+        v2_btn(
+            format!("eco:prem:reject:{}", purchase.id),
+            "❌ Reject",
+            ButtonStyle::Danger,
+            false,
+        ),
+    ]))
+}
+
+/// Builds a standard Discord Embed for channel proof notifications (supports attached screenshots cleanly).
+pub fn render_premium_invoice_embed(
+    purchase: &PremiumPurchase,
+    subtitle: Option<&str>,
+    attachment_filename: Option<&str>,
+) -> Embed {
+    let (title, color, desc) = invoice_summary_parts(purchase, subtitle);
+    let mut b = EmbedBuilder::new()
+        .title(title)
+        .description(desc)
+        .color(color)
+        .footer(EmbedFooterBuilder::new(format!(
+            "Approve via tombol di bawah atau /premium approve invoice_id:{}",
+            purchase.id
+        )));
+    if let Some(fname) = attachment_filename {
+        if let Ok(src) = ImageSource::attachment(fname) {
+            b = b.image(src);
+        }
+    }
+    b.build()
+}
+
 /// Builds the Components V2 card posted to the QRIS proof channel (and updated on admin review).
 pub fn render_premium_invoice_notice_v2(
     purchase: &PremiumPurchase,
@@ -141,73 +273,18 @@ pub fn render_premium_invoice_notice_with_image_v2(
     subtitle: Option<&str>,
     attachment_filename: Option<&str>,
 ) -> Vec<Component> {
-    let tier_label = PremiumTier::from_str(&purchase.tier)
-        .map(|t| t.label().to_string())
-        .unwrap_or_else(|| purchase.tier.to_uppercase());
-    let accent = match purchase.status.as_str() {
-        "approved" => COLOR_SUCCESS,
-        "rejected" => COLOR_DANGER,
-        _ => COLOR_GOLD,
-    };
-    let proof_text = purchase
-        .proof
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| format!("`{s}`"))
-        .unwrap_or_else(|| {
-            format!(
-                "_Menunggu bukti transfer — kirim screenshot QRIS ke <#{}>_",
-                proof_channel_id()
-            )
-        });
-    let mut lines = vec![
-        format!("## 🧾 QRIS Premium Invoice #{}", purchase.id),
-        subtitle
-            .map(ToString::to_string)
-            .unwrap_or_else(|| match purchase.status.as_str() {
-                "submitted" => "📩 **Bukti / referensi QRIS dikirim** — menunggu verifikasi admin.".into(),
-                "approved" => "✅ **Pembayaran disetujui** — Premium 30 hari aktif!".into(),
-                "rejected" => "❌ **Pembayaran ditolak**.".into(),
-                _ => "💳 **Order QRIS baru dibuat** — menunggu bukti transfer.".into(),
-            }),
-        String::new(),
-        format!("• **Buyer:** <@{}> (`{}`)", purchase.user_id, purchase.user_id),
-        format!(
-            "• **Paket:** **{}** — **${:.2}** / 30 hari",
-            tier_label,
-            purchase.amount_usd_cents as f64 / 100.0
-        ),
-        format!("• **Status:** `{}`", purchase.status),
-        format!("• **Bukti / Ref:** {proof_text}"),
-    ];
-    if let Some(note) = purchase.note.as_deref().filter(|s| !s.trim().is_empty()) {
-        lines.push(format!("• **Catatan Admin:** {note}"));
-    }
-
-    let mut children = vec![v2_text(lines.join("\n"))];
+    let (title, accent, desc) = invoice_summary_parts(purchase, subtitle);
+    let mut children = vec![v2_text(format!("## {title}\n{desc}"))];
     if let Some(fname) = attachment_filename {
         let att_url = format!("attachment://{fname}");
         children.push(v2_media_gallery(vec![(
             att_url.as_str(),
-            Some("Screenshot Bukti Transfer QRIS"),
+            Some("Screenshot Bukti Transfer"),
         )]));
     }
-    if matches!(purchase.status.as_str(), "pending_payment" | "submitted") {
+    if let Some(row) = invoice_action_row(purchase) {
         children.push(v2_divider());
-        children.push(v2_action_row(vec![
-            v2_btn(
-                format!("eco:prem:approve:{}", purchase.id),
-                "✅ Approve (30d)",
-                ButtonStyle::Success,
-                false,
-            ),
-            v2_btn(
-                format!("eco:prem:reject:{}", purchase.id),
-                "❌ Reject",
-                ButtonStyle::Danger,
-                false,
-            ),
-        ]));
+        children.push(row);
     }
     vec![v2_container(accent, children)]
 }
@@ -354,11 +431,17 @@ pub async fn notify_premium_qris_channel(
     purchase: PremiumPurchase,
     subtitle: Option<String>,
 ) {
-    notify_premium_qris_with_image(Some(http), reqwest::Client::new(), purchase, subtitle, None)
-        .await;
+    let _ = notify_premium_qris_with_image(
+        Some(http),
+        reqwest::Client::new(),
+        purchase,
+        subtitle,
+        None,
+    )
+    .await;
 }
 
-/// Sends a QRIS invoice & optional uploaded screenshot either to `PREMIUM_PROOF_WEBHOOK_URL`
+/// Sends a payment invoice & optional uploaded screenshot either to `PREMIUM_PROOF_WEBHOOK_URL`
 /// (Discord Webhook) or directly via the bot to `PREMIUM_PROOF_CHANNEL_ID` (`1577309391462334514`).
 pub async fn notify_premium_qris_with_image(
     http_bot: Option<Arc<HttpClient>>,
@@ -366,16 +449,45 @@ pub async fn notify_premium_qris_with_image(
     purchase: PremiumPurchase,
     subtitle: Option<String>,
     image: Option<UploadedProofImage>,
-) {
+) -> Result<&'static str, String> {
     let webhook_url = std::env::var("PREMIUM_PROOF_WEBHOOK_URL")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    let mut last_err: Option<String> = None;
+
     if let Some(url) = webhook_url {
-        let tier_label = PremiumTier::from_str(&purchase.tier)
-            .map(|t| t.label().to_string())
+        let tier_def = PremiumService::find_tier(&purchase.tier);
+        let tier_label = tier_def
+            .as_ref()
+            .map(|t| t.badge.to_string())
             .unwrap_or_else(|| purchase.tier.to_uppercase());
+        let duration_txt = if tier_def.as_ref().is_some_and(|t| t.is_permanent) {
+            "Permanent"
+        } else {
+            "30 hari"
+        };
+        let is_paypal = purchase.payment_method.eq_ignore_ascii_case("paypal");
+        let idr_txt = if is_paypal {
+            String::new()
+        } else {
+            tier_def
+                .as_ref()
+                .map(|t| {
+                    format!(
+                        " / Rp {} (+admin/pajak Rp {})",
+                        crate::utils::formatting::format_coins(t.total_idr),
+                        crate::utils::formatting::format_coins(t.admin_fee_idr)
+                    )
+                })
+                .unwrap_or_default()
+        };
+        let method_label = if is_paypal {
+            "PayPal"
+        } else {
+            "QRIS Indonesia"
+        };
         let proof_val = purchase
             .proof
             .as_deref()
@@ -384,18 +496,25 @@ pub async fn notify_premium_qris_with_image(
             .to_string();
         let desc = subtitle.clone().unwrap_or_else(|| {
             if image.is_some() {
-                "📩 **Screenshot bukti transfer QRIS diupload dari Web Dashboard!**".to_string()
+                format!("📩 **Screenshot bukti transfer ({method_label}) diupload dari Web Dashboard!**")
             } else {
-                "🧾 **Update order QRIS Premium.**".to_string()
+                format!("🧾 **Update order Premium ({method_label}).**")
             }
         });
+        let server_val = purchase
+            .guild_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Personal");
         let mut embed = serde_json::json!({
-            "title": format!("🧾 QRIS Premium Invoice #{}", purchase.id),
+            "title": format!("🧾 Premium Invoice #{}", purchase.id),
             "description": desc,
             "color": COLOR_GOLD,
             "fields": [
+                { "name": "Server ID", "value": format!("`{server_val}`"), "inline": true },
                 { "name": "Buyer", "value": format!("<@{}> (`{}`)", purchase.user_id, purchase.user_id), "inline": true },
-                { "name": "Paket", "value": format!("{} — ${:.2}", tier_label, purchase.amount_usd_cents as f64 / 100.0), "inline": true },
+                { "name": "Paket", "value": format!("{tier_label} — ${:.2}{idr_txt} ({duration_txt})", purchase.amount_usd_cents as f64 / 100.0), "inline": true },
+                { "name": "Metode", "value": method_label, "inline": true },
                 { "name": "Status", "value": purchase.status, "inline": true },
                 { "name": "Bukti / Ref", "value": proof_val, "inline": false },
             ],
@@ -406,7 +525,7 @@ pub async fn notify_premium_qris_with_image(
             embed["image"] = serde_json::json!({ "url": format!("attachment://{}", img.filename) });
         }
         let payload = serde_json::json!({
-            "username": "VEXORA QRIS Proof",
+            "username": "VEXORA Payment Proof",
             "embeds": [embed],
         });
         let resp = if let Some(img) = &image {
@@ -426,92 +545,97 @@ pub async fn notify_premium_qris_with_image(
             http_client.post(&url).json(&payload).send().await
         };
         match resp {
-            Ok(r) if r.status().is_success() => return,
+            Ok(r) if r.status().is_success() => return Ok("webhook"),
             Ok(r) => {
                 let status = r.status();
                 let txt = r.text().await.unwrap_or_default();
-                warn!(status = %status, body = %txt, "PREMIUM_PROOF_WEBHOOK_URL gagal; fallback ke bot channel");
+                let msg = format!("Webhook HTTP {status}: {txt}");
+                warn!(error = %msg, "PREMIUM_PROOF_WEBHOOK_URL gagal; fallback ke bot channel");
+                last_err = Some(msg);
             }
             Err(err) => {
-                warn!(error = ?err, "PREMIUM_PROOF_WEBHOOK_URL error; fallback ke bot channel");
+                let msg = format!("Webhook request error: {err}");
+                warn!(error = %msg, "PREMIUM_PROOF_WEBHOOK_URL error; fallback ke bot channel");
+                last_err = Some(msg);
             }
         }
     }
 
     let Some(http) = http_bot else {
-        return;
+        return Err(last_err.unwrap_or_else(|| "Bot Discord HTTP client belum tersedia.".into()));
     };
     let raw_cid = proof_channel_id();
     let Some(channel_id) = parse_channel_id(&raw_cid) else {
-        warn!(channel_id = %raw_cid, "PREMIUM_PROOF_CHANNEL_ID tidak valid");
-        return;
+        let msg = format!("PREMIUM_PROOF_CHANNEL_ID tidak valid: {raw_cid}");
+        warn!("{msg}");
+        return Err(msg);
     };
     let attachment_fname = image.as_ref().map(|i| i.filename.as_str());
-    let comps = render_premium_invoice_notice_with_image_v2(
-        &purchase,
-        subtitle.as_deref(),
-        attachment_fname,
-    );
+    let embed = render_premium_invoice_embed(&purchase, subtitle.as_deref(), attachment_fname);
+    let embeds = [embed];
+    let rows: Vec<Component> = invoice_action_row(&purchase).into_iter().collect();
     let atts: Vec<Attachment> = image
         .map(|img| vec![Attachment::from_bytes(img.filename, img.bytes, 1)])
         .unwrap_or_default();
-    let req = http
-        .create_message(channel_id)
-        .flags(MessageFlags::IS_COMPONENTS_V2)
-        .components(&comps);
+
+    let mut req = http.create_message(channel_id).embeds(&embeds);
+    if !rows.is_empty() {
+        req = req.components(&rows);
+    }
     let res = if atts.is_empty() {
         req.await
     } else {
         req.attachments(&atts).await
     };
-    if let Err(err) = res {
-        warn!(
-            error = ?err,
-            channel_id = channel_id.get(),
-            purchase_id = purchase.id,
-            "Gagal mengirim notifikasi QRIS Premium ke channel Discord"
-        );
+    match res {
+        Ok(_) => Ok("channel"),
+        Err(err) => {
+            let msg = format!("Channel {raw_cid} error: {err}");
+            warn!(
+                error = %msg,
+                channel_id = channel_id.get(),
+                purchase_id = purchase.id,
+                "Gagal mengirim notifikasi QRIS/PayPal Premium ke channel Discord"
+            );
+            Err(msg)
+        }
     }
 }
 
-/// DMs a buyer when an admin approves or rejects their QRIS invoice.
+/// DMs a buyer when an admin approves or rejects their invoice.
 pub async fn notify_premium_decision(http: Arc<HttpClient>, purchase: PremiumPurchase) {
     let Ok(uid) = purchase.user_id.parse::<u64>() else {
         return;
     };
-    let tier_name = PremiumTier::from_str(&purchase.tier)
+    let tier = PremiumTier::from_str(&purchase.tier);
+    let tier_name = tier
         .map(|t| t.label().to_string())
         .unwrap_or_else(|| purchase.tier.clone());
+    let duration = if tier.is_some_and(|t| t.is_permanent()) {
+        "Permanent (Seumur Hidup)"
+    } else {
+        "30 hari"
+    };
     let ch = proof_channel_id();
+    let server_note = purchase
+        .guild_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|g| format!(" untuk Server `{g}`"))
+        .unwrap_or_default();
     let msg = match purchase.status.as_str() {
         "approved" => format!(
-            "✅ **Invoice Premium #{} disetujui!**\nPaket **{tier_name}** aktif selama **30 hari**. Cek `/premium status` di Discord!",
+            "✅ **Invoice Premium #{}{server_note} disetujui!**\nPaket **{tier_name}** aktif selama **{duration}**. Cek `/premium status` di server Discord!",
             purchase.id
         ),
         "rejected" => {
             let reason = purchase.note.as_deref().unwrap_or("-");
             format!(
-                "❌ **Invoice Premium #{} ditolak.**\nCatatan: {reason}\nHubungi admin di <#{ch}> jika ada kendala.",
+                "❌ **Invoice Premium #{}{server_note} ditolak.**\nCatatan: {reason}\nHubungi admin di <#{ch}> jika ada kendala.",
                 purchase.id
             )
         }
         _ => return,
     };
-    let _ = send_dm(&http, Id::new(uid), &msg).await;
-}
-
-/// DMs a user when an admin grants them Premium directly via `/premium grant`.
-pub async fn notify_premium_granted(
-    http: Arc<HttpClient>,
-    user_id: String,
-    tier_label: String,
-    days: i64,
-) {
-    let Ok(uid) = user_id.parse::<u64>() else {
-        return;
-    };
-    let msg = format!(
-        "👑 **Akun Premium diaktifkan oleh Admin!**\nPaket **{tier_label}** aktif selama **{days} hari**. Cek `/premium status` di Discord!"
-    );
     let _ = send_dm(&http, Id::new(uid), &msg).await;
 }

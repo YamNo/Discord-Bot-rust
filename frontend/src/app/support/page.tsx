@@ -27,54 +27,81 @@ export default function SupportPage() {
       </section>
 
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* QRIS Donation Card */}
-        <section className="glass-panel flex flex-col items-center rounded-3xl p-6 text-center lg:col-span-6 sm:p-8">
-          <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-bold text-emerald-300">
-            <QrCode className="h-3.5 w-3.5" />
-            {t.support.qrisTitle}
-          </div>
-          <p className="max-w-md text-xs text-slate-300 sm:text-sm">
-            {t.support.qrisSubtitle}
-          </p>
-
-          <div className="mt-5 w-full max-w-xs overflow-hidden rounded-2xl border-4 border-white/95 bg-white p-2 shadow-[0_0_32px_rgba(168,85,247,0.3)]">
-            <img
-              src="/qris.png"
-              alt="QRIS Donasi VEXORA - FAHPS (NMID: ID1026576996890)"
-              className="h-auto w-full rounded-xl object-contain"
-            />
-          </div>
-
-          <div className="mt-5 grid w-full max-w-sm grid-cols-2 gap-3 rounded-2xl border border-purple-500/25 bg-black/40 p-3.5 text-left text-xs">
-            <div>
-              <p className="text-slate-400">{t.support.merchantLabel}</p>
-              <p className="mt-0.5 font-extrabold text-white">FAHPS (A01)</p>
+        {/* QRIS & PayPal Donation Cards */}
+        <section className="glass-panel flex flex-col items-center rounded-3xl p-6 text-center lg:col-span-6 sm:p-8 space-y-6">
+          <div className="flex flex-col items-center">
+            <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-bold text-emerald-300">
+              <QrCode className="h-3.5 w-3.5" />
+              {t.support.qrisTitle}
             </div>
-            <div>
-              <p className="text-slate-400">{t.support.nmidLabel}</p>
-              <p className="mt-0.5 font-mono font-bold text-purple-300">ID1026576996890</p>
+            <p className="max-w-md text-xs text-slate-300 sm:text-sm">
+              {t.support.qrisSubtitle}
+            </p>
+
+            <div className="mt-4 w-full max-w-xs overflow-hidden rounded-2xl border-4 border-white/95 bg-white p-2 shadow-[0_0_32px_rgba(168,85,247,0.3)]">
+              <img
+                src="/qris.png"
+                alt="QRIS Donasi VEXORA - FAHPS (NMID: ID1026576996890)"
+                className="h-auto w-full rounded-xl object-contain"
+              />
             </div>
+
+            <div className="mt-4 grid w-full max-w-sm grid-cols-2 gap-3 rounded-2xl border border-purple-500/25 bg-black/40 p-3.5 text-left text-xs">
+              <div>
+                <p className="text-slate-400">{t.support.merchantLabel}</p>
+                <p className="mt-0.5 font-extrabold text-white">FAHPS (A01)</p>
+              </div>
+              <div>
+                <p className="text-slate-400">{t.support.nmidLabel}</p>
+                <p className="mt-0.5 font-mono font-bold text-purple-300">ID1026576996890</p>
+              </div>
+            </div>
+
+            <div className="mt-3 flex flex-wrap justify-center gap-2 text-[11px] font-semibold text-slate-300">
+              {["GoPay", "OVO", "DANA", "ShopeePay", "BCA", "Mandiri", "BRI", "All QRIS"].map((m) => (
+                <span
+                  key={m}
+                  className="rounded-lg border border-purple-500/25 bg-purple-950/35 px-2.5 py-1"
+                >
+                  {m}
+                </span>
+              ))}
+            </div>
+
+            <a
+              href="/qris.png"
+              download="QRIS-VEXORA-FAHPS.png"
+              className="mt-4 inline-flex items-center gap-2 rounded-xl border border-purple-400/40 bg-white/5 px-4 py-2.5 text-xs font-bold text-purple-100 transition hover:bg-purple-600/30"
+            >
+              <Download className="h-4 w-4" />
+              {t.support.downloadQris}
+            </a>
           </div>
 
-          <div className="mt-4 flex flex-wrap justify-center gap-2 text-[11px] font-semibold text-slate-300">
-            {["GoPay", "OVO", "DANA", "ShopeePay", "BCA", "Mandiri", "BRI", "All QRIS"].map((m) => (
-              <span
-                key={m}
-                className="rounded-lg border border-purple-500/25 bg-purple-950/35 px-2.5 py-1"
-              >
-                {m}
-              </span>
-            ))}
+          <div className="w-full border-t border-purple-500/25 pt-6 flex flex-col items-center">
+            <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs font-bold text-sky-300">
+              <QrCode className="h-3.5 w-3.5" />
+              {t.support.paypalTitle}
+            </div>
+            <p className="max-w-md text-xs text-slate-300 sm:text-sm">
+              {t.support.paypalSubtitle}
+            </p>
+            <div className="mt-4 w-full max-w-xs overflow-hidden rounded-2xl border-4 border-white/95 bg-white p-2 shadow-[0_0_32px_rgba(14,165,233,0.28)]">
+              <img
+                src="/paypal.png"
+                alt="PayPal QR Donasi VEXORA"
+                className="h-auto w-full rounded-xl object-contain"
+              />
+            </div>
+            <a
+              href="/paypal.png"
+              download="PayPal-QR-VEXORA.png"
+              className="mt-4 inline-flex items-center gap-2 rounded-xl border border-sky-400/40 bg-sky-500/10 px-4 py-2.5 text-xs font-bold text-sky-100 transition hover:bg-sky-600/30"
+            >
+              <Download className="h-4 w-4" />
+              {t.support.downloadPaypal}
+            </a>
           </div>
-
-          <a
-            href="/qris.png"
-            download="QRIS-VEXORA-FAHPS.png"
-            className="mt-5 inline-flex items-center gap-2 rounded-xl border border-purple-400/40 bg-white/5 px-4 py-2.5 text-xs font-bold text-purple-100 transition hover:bg-purple-600/30"
-          >
-            <Download className="h-4 w-4" />
-            {t.support.downloadQris}
-          </a>
         </section>
 
         {/* Discord Support & Community Card */}

@@ -20,6 +20,7 @@ pub const DEFAULT_AVATAR_URL: &str = "https://cdn.discordapp.com/embed/avatars/1
 pub const DEFAULT_SUPPORT_DISCORD_URL: &str = "https://discord.gg/Nu4a9ytera";
 pub const DEFAULT_WEB_SUPPORT_URL: &str = "https://vxora.my.id/support";
 pub const QRIS_PNG: &[u8] = include_bytes!("../../public/qris.png");
+pub const PAYPAL_PNG: &[u8] = include_bytes!("../../public/paypal.png");
 
 /// Returns `(support_discord_url, web_support_url)` from env with safe production defaults.
 pub fn support_urls() -> (String, String) {
@@ -38,6 +39,12 @@ pub fn support_urls() -> (String, String) {
 pub fn support_qris_attachment() -> Attachment {
     let mut att = Attachment::from_bytes("qris.png".to_string(), QRIS_PNG.to_vec(), 1);
     att.description = Some("QRIS Donasi VEXORA — FAHPS (NMID: ID1026576996890)".to_string());
+    att
+}
+
+pub fn support_paypal_attachment() -> Attachment {
+    let mut att = Attachment::from_bytes("paypal.png".to_string(), PAYPAL_PNG.to_vec(), 2);
+    att.description = Some("PayPal QR Code VEXORA — International USD Support".to_string());
     att
 }
 
@@ -317,8 +324,24 @@ pub fn render_lang_v2(current: Lang, just_updated: bool) -> Vec<Component> {
     )]
 }
 
-/// Renders /support Components V2 card with QRIS image (`attachment://qris.png`) and Discord Support links.
+/// Renders /support Components V2 card with QRIS + PayPal QR images and Discord Support links.
 pub fn render_support_v2(support_discord_url: &str, web_support_url: &str, lang: Lang) -> Vec<Component> {
+    let (pp_url, pp_email) = crate::premium::paypal_info();
+    let pp_extra = match (pp_url.as_deref(), pp_email.as_deref()) {
+        (Some(u), Some(e)) => format!("\n• PayPal: `{e}` • {u}"),
+        (Some(u), None) => format!("\n• PayPal.Me: {u}"),
+        (None, Some(e)) => format!("\n• PayPal Email: `{e}`"),
+        (None, None) => String::new(),
+    };
+    let mut row_btns = vec![
+        v2_link_btn(support_discord_url, "💬 Join Support Discord", None),
+        v2_link_btn(web_support_url, "🌐 Web Support & QR", None),
+    ];
+    if let Some(u) = pp_url {
+        row_btns.push(v2_link_btn(u, "💳 PayPal.Me", None));
+    }
+    row_btns.push(v2_btn("nav:menu", "🏠 Main Hub", ButtonStyle::Secondary, false));
+
     vec![v2_container(
         COLOR_PURPLE,
         vec![
@@ -331,34 +354,36 @@ pub fn render_support_v2(support_discord_url: &str, web_support_url: &str, lang:
             v2_text(match lang {
                 Lang::En => format!(
                     "Support the development & server operations of **VEXORA** (Powered by **Nusa Studios**)!\n\n\
-                     **🎁 Donate via QRIS (All E-Wallets & M-Banking):**\n\
-                     • Merchant: **FAHPS** (`A01`)\n\
-                     • NMID: `ID1026576996890`\n\
-                     • Scan the QRIS below using **GoPay, OVO, DANA, ShopeePay, BCA, Mandiri, BRI**, or any QRIS-enabled payment app.\n\n\
+                     **🇮🇩 Donate via QRIS Indonesia (GoPay, OVO, DANA, ShopeePay, BCA, Mandiri, BRI):**\n\
+                     • Merchant: **FAHPS** (`A01`) • NMID: `ID1026576996890`\n\n\
+                     **💳 Donate via PayPal (International USD):**\n\
+                     • Scan the **PayPal QR code** below directly from the PayPal app!{pp_extra}\n\n\
                      **💬 Support Server & Web:**\n\
                      • Discord Support: {support_discord_url}\n\
-                     • Donate & QRIS Page: {web_support_url}"
+                     • Donate & QR Page: {web_support_url}"
                 ),
                 Lang::Id => format!(
                     "Dukung pengembangan & operasional server **VEXORA** (Powered by **Nusa Studios**)!\n\n\
-                     **🎁 Donasi via QRIS (Semua E-Wallet & M-Banking):**\n\
-                     • Merchant: **FAHPS** (`A01`)\n\
-                     • NMID: `ID1026576996890`\n\
-                     • Scan QRIS di bawah lewat **GoPay, OVO, DANA, ShopeePay, BCA, Mandiri, BRI**, atau aplikasi pembayaran berlogo QRIS lainnya.\n\n\
+                     **🇮🇩 Donasi via QRIS Indonesia (GoPay, OVO, DANA, ShopeePay, BCA, Mandiri, BRI):**\n\
+                     • Merchant: **FAHPS** (`A01`) • NMID: `ID1026576996890`\n\n\
+                     **💳 Donasi via PayPal (Internasional USD):**\n\
+                     • Scan **PayPal QR code** di bawah langsung lewat aplikasi PayPal!{pp_extra}\n\n\
                      **💬 Support Server & Web:**\n\
                      • Discord Support: {support_discord_url}\n\
-                     • Web Donasi & QRIS: {web_support_url}"
+                     • Web Donasi & QR: {web_support_url}"
                 ),
             }),
-            v2_media_gallery(vec![(
-                "attachment://qris.png",
-                Some("QRIS Donasi VEXORA — FAHPS (NMID: ID1026576996890)"),
-            )]),
-            v2_action_row(vec![
-                v2_link_btn(support_discord_url, "💬 Join Support Discord", None),
-                v2_link_btn(web_support_url, "🌐 Web Support & QRIS", None),
-                v2_btn("nav:menu", "🏠 Main Hub", ButtonStyle::Secondary, false),
+            v2_media_gallery(vec![
+                (
+                    "attachment://qris.png",
+                    Some("QRIS Indonesia VEXORA — FAHPS (NMID: ID1026576996890)"),
+                ),
+                (
+                    "attachment://paypal.png",
+                    Some("PayPal QR Code VEXORA — International USD"),
+                ),
             ]),
+            v2_action_row(row_btns),
         ],
     )]
 }

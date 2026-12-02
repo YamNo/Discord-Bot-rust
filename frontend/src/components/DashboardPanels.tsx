@@ -237,7 +237,10 @@ export function ServerAdminPanels({
   notify: (ok: boolean, text: string) => void;
 }) {
   const [guildId, setGuildId] = useState(
-    auth?.managed_guilds?.[0]?.id || "global-server"
+    auth?.managed_guilds?.find((g: any) => g.bot_joined)?.id ||
+      auth?.managed_guilds?.[0]?.id ||
+      auth?.bot_guilds?.[0]?.id ||
+      "global-server"
   );
   const [srv, setSrv] = useState<any>(null);
   const [adm, setAdm] = useState<any>(null);

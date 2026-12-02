@@ -277,13 +277,29 @@ async fn qris_image() -> Response {
         .into_response()
 }
 
+async fn paypal_image() -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        crate::commands::views::PAYPAL_PNG,
+    )
+        .into_response()
+}
+
 async fn public_support(State(state): State<AppState>) -> Json<serde_json::Value> {
     let (discord_url, _) = crate::commands::views::support_urls();
     let frontend = state.frontend_url.trim_end_matches('/');
+    let (paypal_me_url, paypal_email) = crate::premium::paypal_info();
     Json(serde_json::json!({
         "discord_invite": discord_url,
         "web_support_url": format!("{frontend}/support"),
         "qris_path": "/assets/qris.png",
+        "paypal_path": "/assets/paypal.png",
+        "paypal_me_url": paypal_me_url,
+        "paypal_email": paypal_email,
         "merchant": "FAHPS",
         "nmid": "ID1026576996890",
         "terminal": "A01",
@@ -321,6 +337,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/", get(api_root))
         .route("/health", get(health_check))
         .route("/assets/qris.png", get(qris_image))
+        .route("/assets/paypal.png", get(paypal_image))
         .route("/ws", get(ws_handler))
         // Auth & Discord OAuth2
         .route("/api/auth/login", get(auth::oauth_login))

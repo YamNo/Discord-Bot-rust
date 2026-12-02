@@ -1324,6 +1324,7 @@ async fn test_no_duplicate_custom_ids_across_all_views_and_games() {
         &views::render_support_v2("https://discord.gg/Nu4a9ytera", "https://vxora.my.id/support", Lang::En),
     );
     assert_eq!(views::support_qris_attachment().filename, "qris.png");
+    assert_eq!(views::support_paypal_attachment().filename, "paypal.png");
 
     // Ecosystem Views
     let ch = RpgService::create_character(&db, "v1", "Aegis", RpgClass::Paladin)
@@ -1658,4 +1659,139 @@ async fn test_premium_qris_channel_routing_and_admin_subcommands() {
         )
         .is_err()
     );
+
+    // Verify PayPal invoice + Elite Permanent entitlement duration
+    let pp_purchase = vexora_bot::premium::PremiumService::create_purchase_with_method(
+        &db,
+        "qris_buyer",
+        vexora_bot::premium::PremiumTier::Elite,
+        "paypal",
+    )
+    .await
+    .unwrap();
+    assert_eq!(pp_purchase.payment_method, "paypal");
+    let approved_elite =
+        vexora_bot::premium::PremiumService::approve_purchase(&db, pp_purchase.id, "admin1")
+            .await
+            .unwrap();
+    assert_eq!(approved_elite.status, "approved");
+    let ent = vexora_bot::premium::PremiumService::active_entitlement(&db, "qris_buyer")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(vexora_bot::premium::is_permanent_entitlement(&ent));
+    let embed = vexora_bot::notifications::render_premium_invoice_embed(
+        &pp_purchase,
+        None,
+        Some("bukti-tf-2.png"),
+    );
+    assert!(embed.image.is_some());
+
+    // Verify Server-based Premium applies to every member of that guild_id
+    db.ensure_player("server_member", "sm", "Server Member", None)
+        .await
+        .unwrap();
+    let srv_purchase = vexora_bot::premium::PremiumService::create_purchase_for_server(
+        &db,
+        "qris_buyer",
+        Some("111222333444555"),
+        vexora_bot::premium::PremiumTier::Elite,
+        "qris",
+    )
+    .await
+    .unwrap();
+    assert_eq!(srv_purchase.guild_id.as_deref(), Some("111222333444555"));
+    vexora_bot::premium::PremiumService::approve_purchase(&db, srv_purchase.id, "admin1")
+        .await
+        .unwrap();
+
+    // Another member playing inside guild 111222333444555 gets Elite multipliers & Permanent entitlement
+    let srv_tier = vexora_bot::premium::PremiumService::active_tier_for(
+        &db,
+        Some("111222333444555"),
+        Some("server_member"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(srv_tier.tier, "elite");
+    assert_eq!(
+        vexora_bot::premium::PremiumService::reward_multipliers_for(
+            &db,
+            Some("111222333444555"),
+            "server_member",
+        )
+        .await,
+        (1.5, 1.5)
+    );
+    // Different guild gets 1.0x
+    assert_eq!(
+        vexora_bot::premium::PremiumService::reward_multipliers_for(
+            &db,
+            Some("999000111222333"),
+            "server_member",
+        )
+        .await,
+        (1.0, 1.0)
+    );
+    // /daily inside upgraded guild adds Elite +3,000 bonus
+    let daily_srv = EconomyService::claim_daily_in_guild(
+        &db,
+        "server_member",
+        Some("111222333444555"),
+        Lang::En,
+    )
+    .await
+    .unwrap();
+    assert_eq!(daily_srv.amount_delta, 350 + 3_000);
+
+    // Verify Indonesian QRIS admin/tax fee totals per rank
+    let tiers = vexora_bot::premium::PremiumService::tiers();
+    assert_eq!(tiers[0].total_idr, 34_000);
+    assert_eq!(tiers[1].total_idr, 83_000);
+    assert_eq!(tiers[2].total_idr, 165_000);
+
+    // Verify submit_proof_with_server can update target guild_id on an open invoice
+    let updated_inv = vexora_bot::premium::PremiumService::submit_proof_with_server(
+        &db,
+        srv_purchase.id,
+        "qris_buyer",
+        Some("555666777888999"),
+        "Server ID: 555666777888999",
+    );
+    assert!(updated_inv.await.is_err()); // already approved above, rejected properly
+}
+
+#[tokio::test]
+async fn bot_joined_guilds_cache_tracking() {
+    let cache = CacheService::connect(None).await;
+    cache.upsert_bot_guild(vexora_bot::cache::BotGuildInfo {
+        id: "200".to_string(),
+        name: "Nusa Studios".to_string(),
+        icon: None,
+    });
+    cache.upsert_bot_guild(vexora_bot::cache::BotGuildInfo {
+        id: "100".to_string(),
+        name: "Anomaly Network".to_string(),
+        icon: Some("abc".to_string()),
+    });
+    assert!(cache.is_bot_in_guild("100"));
+    assert!(cache.is_bot_in_guild("200"));
+    assert!(!cache.is_bot_in_guild("999"));
+
+    let listed = cache.list_bot_guilds();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].name, "Anomaly Network");
+    assert_eq!(listed[1].name, "Nusa Studios");
+
+    cache.remove_bot_guild("100");
+    assert!(!cache.is_bot_in_guild("100"));
+    assert_eq!(cache.list_bot_guilds().len(), 1);
+
+    cache.replace_bot_guilds(vec![vexora_bot::cache::BotGuildInfo {
+        id: "300".to_string(),
+        name: "Exomoon Studios".to_string(),
+        icon: None,
+    }]);
+    assert!(!cache.is_bot_in_guild("200"));
+    assert!(cache.is_bot_in_guild("300"));
 }

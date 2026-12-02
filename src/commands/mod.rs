@@ -440,9 +440,14 @@ pub async fn handle_slash_command(
                         .map(|a| a.badge.to_string())
                 })
                 .collect();
-            let premium_badge = crate::premium::PremiumService::active_tier(db, &tid)
-                .await
-                .map(|t| t.badge);
+            let guild_str = interaction.guild_id.map(|g| g.get().to_string());
+            let premium_badge = crate::premium::PremiumService::active_tier_for(
+                db,
+                guild_str.as_deref(),
+                Some(&tid),
+            )
+            .await
+            .map(|t| t.badge);
             Ok(v2_response(views::render_profile_card_v2(
                 &tp,
                 rank,
@@ -472,7 +477,14 @@ pub async fn handle_slash_command(
         }
 
         "daily" => {
-            let receipt = EconomyService::claim_daily_lang(db, &actor_id, lang).await?;
+            let guild_str = interaction.guild_id.map(|g| g.get().to_string());
+            let receipt = EconomyService::claim_daily_in_guild(
+                db,
+                &actor_id,
+                guild_str.as_deref(),
+                lang,
+            )
+            .await?;
             let updated = db.get_player(&actor_id).await?;
             let weekly_cd = db.remaining_cooldown(&actor_id, "weekly").await?;
             let work_cd = db.remaining_cooldown(&actor_id, "work").await?;
@@ -532,7 +544,10 @@ pub async fn handle_slash_command(
             let (discord_url, web_url) = views::support_urls();
             Ok(v2_response_with_attachments(
                 views::render_support_v2(&discord_url, &web_url, lang),
-                vec![views::support_qris_attachment()],
+                vec![
+                    views::support_qris_attachment(),
+                    views::support_paypal_attachment(),
+                ],
             ))
         }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { API_BASE, apiFetch, formatNumber, formatRelativeTime } from "@/lib/api";
 
 export function PetsPanel({
@@ -353,12 +353,14 @@ const TIER_STYLES: Record<string, string> = {
 const TIER_ICONS: Record<string, string> = { basic: "⭐", pro: "💎", elite: "👑" };
 
 export function PremiumPanel({
+  auth,
   data,
   tiers,
   onRefresh,
   notify,
   lang,
 }: {
+  auth?: any;
   data: any;
   tiers: any;
   onRefresh: () => void;
@@ -366,15 +368,58 @@ export function PremiumPanel({
   lang: string;
 }) {
   const id = lang === "id";
-  const [proof, setProof] = useState("");
+  const botJoinedGuilds: any[] = (auth?.guilds || []).filter((g: any) => g.bot_joined);
+  const guilds: any[] = botJoinedGuilds.length > 0 ? botJoinedGuilds : (auth?.bot_guilds || []);
+  const [selectedGuildId, setSelectedGuildId] = useState<string>("");
+  const [serverData, setServerData] = useState<any>(data);
+  const [invoiceServerIds, setInvoiceServerIds] = useState<Record<number, string>>({});
   const [proofImages, setProofImages] = useState<Record<number, { dataUrl: string; name: string }>>({});
   const [uploadingId, setUploadingId] = useState<number | null>(null);
-  const active = data?.active_tier;
-  const entitlement = data?.entitlement;
-  const purchases: any[] = data?.purchases || [];
+
+  useEffect(() => {
+    setServerData(data);
+  }, [data]);
+
+  useEffect(() => {
+    const gid = selectedGuildId.trim();
+    if (!gid) return;
+    apiFetch(`/api/me/premium?guild_id=${encodeURIComponent(gid)}`)
+      .then((res) => setServerData(res))
+      .catch(() => {});
+  }, [selectedGuildId]);
+
+  const activeData = serverData || data;
+  const active = activeData?.active_tier;
+  const entitlement = activeData?.entitlement;
+  const purchases: any[] = activeData?.purchases || [];
   const tierDefs: any[] = tiers?.tiers || [];
   const proofChannelId = tiers?.proof_channel_id || "1577309391462334514";
-  const proofChannelUrl = tiers?.proof_channel_url || "https://discord.gg/Nu4a9ytera";
+  const paypalMeUrl: string | null = tiers?.paypal_me_url || null;
+  const paypalEmail: string | null = tiers?.paypal_email || null;
+  const isPermanentActive =
+    entitlement && entitlement.expires_at - entitlement.starts_at >= 50 * 365 * 86_400;
+  const selectedGuildName =
+    guilds.find((g: any) => g.id === selectedGuildId)?.name || selectedGuildId;
+
+  const getIdrAmounts = (t: any, usdCents?: number) => {
+    const base =
+      typeof t?.price_idr === "number" && t.price_idr > 0
+        ? t.price_idr
+        : Math.round(((usdCents || 0) / 100) * 16000);
+    const fee =
+      typeof t?.admin_fee_idr === "number" && t.admin_fee_idr > 0
+        ? t.admin_fee_idr
+        : t?.tier === "elite" || (usdCents || 0) >= 1000
+          ? 5000
+          : t?.tier === "pro" || (usdCents || 0) >= 500
+            ? 3000
+            : 2000;
+    const total =
+      typeof t?.total_idr === "number" && t.total_idr > 0 ? t.total_idr : base + fee;
+    return { base, fee, total };
+  };
+
+  const formatRp = (val: number) => `Rp ${val.toLocaleString("id-ID")}`;
 
   const handleSelectProofFile = (purchaseId: number, file: File | null) => {
     if (!file) return;
@@ -386,13 +431,13 @@ export function PremiumPanel({
     reader.onload = () => {
       const rawDataUrl = typeof reader.result === "string" ? reader.result : "";
       if (!rawDataUrl) return;
-      if (file.size <= 900 * 1024) {
+      if (file.size <= 400 * 1024) {
         setProofImages((prev) => ({ ...prev, [purchaseId]: { dataUrl: rawDataUrl, name: file.name } }));
         return;
       }
       const img = new Image();
       img.onload = () => {
-        const maxDim = 1400;
+        const maxDim = 1200;
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(img.width * scale);
@@ -400,7 +445,7 @@ export function PremiumPanel({
         const ctx2d = canvas.getContext("2d");
         if (ctx2d) {
           ctx2d.drawImage(img, 0, 0, canvas.width, canvas.height);
-          const compressed = canvas.toDataURL("image/jpeg", 0.85);
+          const compressed = canvas.toDataURL("image/jpeg", 0.8);
           setProofImages((prev) => ({ ...prev, [purchaseId]: { dataUrl: compressed, name: file.name } }));
         } else {
           setProofImages((prev) => ({ ...prev, [purchaseId]: { dataUrl: rawDataUrl, name: file.name } }));
@@ -411,32 +456,61 @@ export function PremiumPanel({
     reader.readAsDataURL(file);
   };
 
-  const createInvoice = async (tier: string) => {
+  const createInvoice = async (tier: string, paymentMethod: "qris" | "paypal") => {
+    const gid = selectedGuildId.trim();
+    if (!gid || !/^\d+$/.test(gid)) {
+      notify(
+        false,
+        id
+          ? "Pilih Server Discord atau masukkan Discord Server ID yang valid terlebih dahulu."
+          : "Please select a Discord Server or enter a valid Server ID first.",
+      );
+      return;
+    }
     try {
       const r = await apiFetch("/api/me/premium/create", {
         method: "POST",
-        body: JSON.stringify({ tier }),
+        body: JSON.stringify({ tier, payment_method: paymentMethod, guild_id: gid }),
       });
+      const methodLabel = paymentMethod === "paypal" ? "PayPal" : "QRIS Indonesia";
       notify(
         true,
         id
-          ? `Invoice #${r.purchase.id} dibuat! Scan QRIS lalu upload screenshot bukti TF di bawah.`
-          : `Invoice #${r.purchase.id} created! Scan QRIS then upload your transfer screenshot below.`,
+          ? `Invoice #${r.purchase.id} (${methodLabel}) untuk Server ${selectedGuildName} dibuat! Lakukan pembayaran lalu upload screenshot bukti transfer di bawah.`
+          : `Invoice #${r.purchase.id} (${methodLabel}) for Server ${selectedGuildName} created! Complete payment then upload your transfer screenshot below.`,
       );
+      const refreshed = await apiFetch(`/api/me/premium?guild_id=${encodeURIComponent(gid)}`);
+      setServerData(refreshed);
       onRefresh();
     } catch (e: any) {
       notify(false, e.message);
     }
   };
 
-  const submitProof = async (purchaseId: number) => {
+  const submitProof = async (purchase: any) => {
+    const purchaseId = purchase.id;
     const selectedImg = proofImages[purchaseId];
-    if (!selectedImg && !proof.trim()) {
+    const targetGuildId = (
+      (invoiceServerIds[purchaseId] ?? "").trim() ||
+      purchase.guild_id ||
+      selectedGuildId ||
+      ""
+    ).trim();
+    if (!targetGuildId || !/^\d+$/.test(targetGuildId)) {
       notify(
         false,
         id
-          ? "Pilih gambar screenshot bukti transfer atau isi referensi QRIS terlebih dahulu."
-          : "Please select a transfer screenshot or enter a QRIS reference first.",
+          ? "Masukkan ID Server Discord (angka) pada invoice terlebih dahulu."
+          : "Please enter a valid numeric Discord Server ID.",
+      );
+      return;
+    }
+    if (!selectedImg && purchase.status === "pending_payment") {
+      notify(
+        false,
+        id
+          ? "Pilih gambar screenshot bukti transfer terlebih dahulu."
+          : "Please select a transfer screenshot first.",
       );
       return;
     }
@@ -446,22 +520,35 @@ export function PremiumPanel({
         method: "POST",
         body: JSON.stringify({
           purchase_id: purchaseId,
-          proof,
+          guild_id: targetGuildId,
+          proof: `Server ID: ${targetGuildId}`,
           image_data_url: selectedImg?.dataUrl || null,
         }),
       });
-      notify(
-        true,
-        id
-          ? `Bukti TF & screenshot berhasil dikirim ke channel Discord #${r.proof_channel_id || proofChannelId}! Menunggu approve admin.`
-          : `Transfer proof & screenshot sent to Discord channel #${r.proof_channel_id || proofChannelId}! Waiting for admin approval.`,
-      );
-      setProof("");
+      if (r.discord_delivered === false) {
+        notify(
+          false,
+          id
+            ? `Bukti & Server ID tersimpan, tapi gagal kirim ke Discord: ${r.discord_error || "cek izin bot / webhook di VPS"}.`
+            : `Proof & Server ID saved, but Discord delivery failed: ${r.discord_error || "check bot permissions / webhook on VPS"}.`,
+        );
+      } else {
+        notify(
+          true,
+          id
+            ? `Bukti TF & screenshot untuk Server ${targetGuildId} terkirim ke Discord (#${r.proof_channel_id || proofChannelId})!`
+            : `Transfer proof & screenshot for Server ${targetGuildId} sent to Discord (#${r.proof_channel_id || proofChannelId})!`,
+        );
+      }
       setProofImages((prev) => {
         const next = { ...prev };
         delete next[purchaseId];
         return next;
       });
+      if (selectedGuildId.trim()) {
+        const refreshed = await apiFetch(`/api/me/premium?guild_id=${encodeURIComponent(selectedGuildId.trim())}`);
+        setServerData(refreshed);
+      }
       onRefresh();
     } catch (e: any) {
       notify(false, e.message);
@@ -472,28 +559,67 @@ export function PremiumPanel({
 
   return (
     <div className="space-y-6">
-      <div className="glass-panel rounded-2xl p-6">
+      <div className="glass-panel rounded-2xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-lg font-bold text-white">{id ? "👑 Langganan Premium" : "👑 Premium Membership"}</h3>
+            <h3 className="text-lg font-bold text-white">{id ? "👑 Langganan Rank Server" : "👑 Server Premium Rank"}</h3>
             <p className="text-xs text-slate-400">
               {id
-                ? "Bonus XP & Coin permanen, bonus /daily lebih besar, dan badge eksklusif. Bayar via QRIS, admin approve."
-                : "Permanent XP & Coin bonuses, bigger /daily payouts, and an exclusive badge. Pay via QRIS, admin approves."}
+                ? "Rank berlaku per Server Discord — seluruh member di server tersebut mendapat bonus XP, Coin & /daily! Bisa bayar via QRIS Indonesia atau PayPal (Elite Permanent)."
+                : "Ranks apply per Discord Server — every member in that server gets the XP, Coin & /daily bonuses! Pay via QRIS Indonesia or PayPal (Elite is Permanent)."}
             </p>
           </div>
           {active && entitlement && (
             <span className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-1.5 text-xs font-bold text-amber-200">
-              {TIER_ICONS[active.tier] || "👑"} {active.name} • {id ? "aktif" : "active"} •{" "}
-              {formatRelativeTime(entitlement.expires_at)}
+              {TIER_ICONS[active.tier] || "👑"} {active.name} • {selectedGuildName || "Server"} •{" "}
+              {isPermanentActive ? "♾️ Permanent" : formatRelativeTime(entitlement.expires_at)}
             </span>
           )}
         </div>
+        <div className="grid gap-2 sm:grid-cols-2 text-xs">
+          {guilds.length > 0 ? (
+            <select
+              value={selectedGuildId}
+              onChange={(e) => setSelectedGuildId(e.target.value)}
+              className="rounded-xl border border-purple-500/30 bg-[#0D0B18] px-3 py-2 text-white"
+            >
+              <option value="">
+                {id ? "-- Pilih Server (Bot Joined) --" : "-- Select Server (Bot Joined) --"}
+              </option>
+              {guilds.map((g: any) => (
+                <option key={g.id} value={g.id}>
+                  🤖 {g.name} ({g.id})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <div className="rounded-xl border border-purple-500/20 bg-black/40 px-3 py-2 text-slate-400">
+              {id
+                ? "Bot belum join di server kamu — invite bot dulu atau isi Server ID:"
+                : "Bot has not joined any of your servers yet — invite bot or enter Server ID:"}
+            </div>
+          )}
+          <input
+            value={selectedGuildId}
+            onChange={(e) => setSelectedGuildId(e.target.value)}
+            placeholder={id ? "Discord Server ID (angka)" : "Discord Server ID (numeric)"}
+            className="rounded-xl border border-purple-500/30 bg-black/50 px-3 py-2 text-white"
+          />
+        </div>
+        {guilds.length > 0 && (
+          <p className="text-[11px] text-emerald-300">
+            🤖{" "}
+            {id
+              ? `Menampilkan ${guilds.length} server di mana bot VEXORA sudah join.`
+              : `Showing ${guilds.length} server(s) the VEXORA bot has joined.`}
+          </p>
+        )}
       </div>
 
       <div className="grid gap-4 md:grid-cols-3">
         {tierDefs.map((t: any) => {
           const isActive = active?.tier === t.tier;
+          const isPerm = Boolean(t.is_permanent || t.tier === "elite");
           return (
             <div
               key={t.tier}
@@ -505,52 +631,113 @@ export function PremiumPanel({
                 <h4 className="text-base font-black text-white">
                   {TIER_ICONS[t.tier]} {t.name}
                 </h4>
-                {isActive && (
-                  <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase">ACTIVE</span>
-                )}
+                <div className="flex items-center gap-1">
+                  {isPerm && (
+                    <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-200">
+                      PERMANENT
+                    </span>
+                  )}
+                  {isActive && (
+                    <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase">ACTIVE</span>
+                  )}
+                </div>
               </div>
               <p className="mt-2 text-2xl font-black text-white">
                 ${(t.price_usd_cents / 100).toFixed(2)}
-                <span className="ml-1 text-xs font-semibold text-slate-400">/ 30 {id ? "hari" : "days"}</span>
+                <span className="ml-1 text-xs font-semibold text-slate-400">
+                  / {isPerm ? (id ? "Permanent" : "Permanent") : `30 ${id ? "hari" : "days"}`}
+                </span>
               </p>
+              {(() => {
+                const { base, fee, total } = getIdrAmounts(t, t.price_usd_cents);
+                return (
+                  <p className="text-[11px] font-semibold text-emerald-300">
+                    🇮🇩 QRIS: <b>{formatRp(total)}</b>{" "}
+                    <span className="text-slate-400">
+                      ({formatRp(base)} + admin/pajak {formatRp(fee)})
+                    </span>
+                  </p>
+                );
+              })()}
               <ul className="mt-3 space-y-1 text-xs text-slate-300">
                 {(t.perks || []).map((p: string, i: number) => (
                   <li key={i}>• {p}</li>
                 ))}
               </ul>
-              <button
-                onClick={() => createInvoice(t.tier)}
-                className="mt-4 w-full rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 px-4 py-2 text-xs font-bold text-white hover:brightness-110"
-              >
-                {id ? "Beli via QRIS" : "Buy with QRIS"}
-              </button>
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => createInvoice(t.tier, "qris")}
+                  className="rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 px-3 py-2 text-xs font-bold text-white hover:brightness-110"
+                >
+                  🇮🇩 QRIS
+                </button>
+                <button
+                  onClick={() => createInvoice(t.tier, "paypal")}
+                  className="rounded-xl border border-sky-400/40 bg-sky-600/25 px-3 py-2 text-xs font-bold text-sky-100 hover:bg-sky-600/45"
+                >
+                  💳 PayPal
+                </button>
+              </div>
             </div>
           );
         })}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="glass-panel rounded-2xl p-5">
-          <h4 className="text-sm font-bold text-white">QRIS {id ? "Pembayaran Manual" : "Manual Payment"}</h4>
-          <p className="mt-1 text-xs text-slate-400">
-            {id
-              ? `Scan QRIS di bawah, lalu arahkan ke channel Discord (${proofChannelId}) untuk mengirim screenshot bukti transfer (sertakan nomor invoice), dan/atau isi referensi di sebelah kanan.`
-              : `Scan the QRIS below, then open Discord channel (${proofChannelId}) to send your transfer screenshot (include your invoice ID), and/or paste the reference on the right.`}
-          </p>
-          <img
-            src={`${API_BASE}/assets/qris.png`}
-            alt="QRIS"
-            className="mt-3 mx-auto h-44 w-44 rounded-xl border border-purple-400/30 object-contain bg-white/5"
-          />
-          <p className="mt-2 text-center text-[11px] text-slate-400">Merchant FAHPS • NMID ID1026576996890</p>
-          <a
-            href={proofChannelUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="mt-3 block w-full rounded-xl bg-indigo-600 px-3 py-2 text-center text-xs font-bold text-white hover:brightness-110"
-          >
-            📩 {id ? `Kirim Bukti TF ke Channel (${proofChannelId})` : `Send Transfer Proof to Channel (${proofChannelId})`}
-          </a>
+        <div className="glass-panel rounded-2xl p-5 space-y-4">
+          <div>
+            <h4 className="text-sm font-bold text-white">🇮🇩 QRIS Indonesia (E-Wallet &amp; M-Banking)</h4>
+            <p className="mt-1 text-xs text-slate-400">
+              {id
+                ? "Scan QRIS di bawah (DANA, GoPay, OVO, ShopeePay, BCA, BRI, Mandiri, dll), lalu upload screenshot bukti transfer di panel sebelah kanan."
+                : "Scan the QRIS below using Indonesian E-Wallets / M-Banking, then upload your payment screenshot on the right."}
+            </p>
+            <img
+              src="/qris.png"
+              alt="QRIS Indonesia"
+              className="mt-3 mx-auto h-44 w-44 rounded-xl border border-purple-400/30 object-contain bg-white p-1"
+            />
+            <p className="mt-2 text-center text-[11px] text-slate-400">Merchant FAHPS • NMID ID1026576996890</p>
+            <div className="mt-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200 space-y-0.5">
+              <p className="font-bold">
+                {id ? "Total Transfer QRIS Indonesia (incl. admin/pajak):" : "QRIS Indonesia Total (incl. admin/tax fee):"}
+              </p>
+              <p>⭐ Basic: <b>Rp 34.000</b> (Rp 32.000 + admin/pajak Rp 2.000)</p>
+              <p>💎 Pro: <b>Rp 83.000</b> (Rp 80.000 + admin/pajak Rp 3.000)</p>
+              <p>👑 Elite: <b>Rp 165.000</b> (Rp 160.000 + admin/pajak Rp 5.000 • <b>Permanent</b>)</p>
+            </div>
+          </div>
+
+          <div className="border-t border-purple-500/20 pt-3">
+            <h4 className="text-sm font-bold text-sky-200">💳 PayPal (International USD — Tanpa Pajak IDR)</h4>
+            <p className="mt-1 text-xs text-slate-400">
+              {id
+                ? "Scan QR PayPal di bawah lewat aplikasi PayPal ($2 Basic / $5 Pro / $10 Elite Permanent), lalu upload screenshot bukti transfer di sebelah kanan."
+                : "Scan the PayPal QR code below in the PayPal app ($2 Basic / $5 Pro / $10 Elite Permanent), then upload your receipt screenshot on the right."}
+            </p>
+            <img
+              src="/paypal.png"
+              alt="PayPal QR Code"
+              className="mt-3 mx-auto h-44 w-44 rounded-xl border border-sky-400/35 object-contain bg-white p-1"
+            />
+            <div className="mt-2 space-y-1.5 text-xs">
+              {paypalEmail && (
+                <p className="rounded-lg bg-black/40 px-3 py-1.5 text-slate-200">
+                  PayPal Email: <b className="text-sky-300 select-all">{paypalEmail}</b>
+                </p>
+              )}
+              {paypalMeUrl && (
+                <a
+                  href={paypalMeUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="block w-full rounded-xl bg-sky-600 px-3 py-2 text-center text-xs font-bold text-white hover:brightness-110"
+                >
+                  💳 {id ? "Bayar via PayPal.Me" : "Pay via PayPal.Me"}
+                </a>
+              )}
+            </div>
+          </div>
         </div>
 
         <div className="glass-panel rounded-2xl p-5 space-y-3">
@@ -558,15 +745,30 @@ export function PremiumPanel({
           {purchases.length === 0 && (
             <p className="text-xs text-slate-400">{id ? "Belum ada invoice premium." : "No premium invoices yet."}</p>
           )}
-          <div className="space-y-2 max-h-72 overflow-y-auto">
+          <div className="space-y-2 max-h-96 overflow-y-auto">
             {purchases.map((p: any) => (
               <div key={p.id} className="rounded-xl border border-purple-500/20 bg-black/40 p-3 text-xs">
                 <div className="flex items-center justify-between">
-                  <b className="text-white">#{p.id} {TIER_ICONS[p.tier]} {p.tier}</b>
-                  <span className="text-amber-300">${(p.amount_usd_cents / 100).toFixed(2)}</span>
+                  <b className="text-white">
+                    #{p.id} {TIER_ICONS[p.tier]} {p.tier}
+                    {p.tier === "elite" ? " (Permanent)" : ""}
+                  </b>
+                  <span className="text-amber-300">
+                    {p.payment_method === "paypal"
+                      ? `$${(p.amount_usd_cents / 100).toFixed(2)}`
+                      : (() => {
+                          const tDef = tierDefs.find((t: any) => t.tier === p.tier);
+                          const { total } = getIdrAmounts(tDef, p.amount_usd_cents);
+                          return `${formatRp(total)} ($${(p.amount_usd_cents / 100).toFixed(2)})`;
+                        })()}
+                  </span>
                 </div>
                 <p className="mt-1 text-slate-400">
-                  {id ? "Status" : "Status"}: <b className="text-purple-200">{p.status}</b>
+                  {p.guild_id ? (
+                    <>Server: <b className="text-indigo-200">{p.guild_id}</b> • </>
+                  ) : null}
+                  {id ? "Metode" : "Method"}: <b className="text-sky-200 uppercase">{p.payment_method || "qris"}</b> • Status:{" "}
+                  <b className="text-purple-200">{p.status}</b>
                 </p>
                 {(p.status === "pending_payment" || p.status === "submitted") && (
                   <div className="mt-2 flex flex-col gap-2">
@@ -609,38 +811,26 @@ export function PremiumPanel({
                       </div>
                     )}
                     <input
-                      value={proof}
-                      onChange={(e) => setProof(e.target.value)}
-                      placeholder={
-                        id
-                          ? "Catatan / ID transaksi (opsional jika upload SS)"
-                          : "Note / QRIS ref (optional when uploading SS)"
+                      value={invoiceServerIds[p.id] ?? ""}
+                      onChange={(e) =>
+                        setInvoiceServerIds((prev) => ({ ...prev, [p.id]: e.target.value }))
                       }
+                      placeholder="Send ID Server"
                       className="rounded-lg border border-purple-500/30 bg-black/50 px-2.5 py-1.5 text-xs text-white"
                     />
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        disabled={uploadingId === p.id}
-                        onClick={() => submitProof(p.id)}
-                        className="flex-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white disabled:opacity-50"
-                      >
-                        {uploadingId === p.id
-                          ? id
-                            ? "⏳ Mengirim..."
-                            : "⏳ Sending..."
-                          : id
-                            ? "📤 Upload SS & Kirim ke Channel"
-                            : "📤 Upload SS & Send to Channel"}
-                      </button>
-                      <a
-                        href={proofChannelUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="rounded-lg border border-indigo-400/40 bg-indigo-600/20 px-3 py-1.5 font-bold text-indigo-200 hover:bg-indigo-600/40"
-                      >
-                        💬 {id ? "Buka Channel" : "Open Channel"}
-                      </a>
-                    </div>
+                    <button
+                      disabled={uploadingId === p.id}
+                      onClick={() => submitProof(p)}
+                      className="w-full rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white disabled:opacity-50"
+                    >
+                      {uploadingId === p.id
+                        ? id
+                          ? "⏳ Mengirim..."
+                          : "⏳ Sending..."
+                        : id
+                          ? "📤 Upload SS & Kirim ke Channel"
+                          : "📤 Upload SS & Send to Channel"}
+                    </button>
                   </div>
                 )}
               </div>
@@ -690,28 +880,33 @@ export function PremiumPanel({
 }
 
 export function AdminPremiumPanel({
+  auth,
   notify,
 }: {
+  auth?: any;
   notify: (ok: boolean, text: string) => void;
 }) {
+  const guilds: any[] = auth?.bot_guilds || [];
   const [data, setData] = useState<any>(null);
   const [note, setNote] = useState("");
-  const [grantUserId, setGrantUserId] = useState("");
+  const [grantGuildId, setGrantGuildId] = useState("");
   const [grantTier, setGrantTier] = useState("basic");
   const [grantDays, setGrantDays] = useState("30");
 
-  const grantAccount = async () => {
+  const grantServer = async () => {
     try {
       await apiFetch("/api/admin/premium/grant", {
         method: "POST",
         body: JSON.stringify({
-          user_id: grantUserId.trim(),
+          guild_id: grantGuildId.trim(),
           tier: grantTier,
-          days: Number(grantDays) || 30,
+          days: grantTier === "elite" && !grantDays.trim() ? null : Number(grantDays) || null,
         }),
       });
-      notify(true, `Premium ${grantTier} (${grantDays || 30} hari) diaktifkan untuk ${grantUserId.trim()}!`);
-      setGrantUserId("");
+      notify(
+        true,
+        `Rank ${grantTier} berhasil diaktifkan untuk Server ${grantGuildId.trim()}!`,
+      );
       load();
     } catch (e: any) {
       notify(false, e.message);
@@ -744,9 +939,9 @@ export function AdminPremiumPanel({
     <div className="glass-panel rounded-2xl p-6 space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-lg font-bold text-white">Premium Invoice Review &amp; Grant</h3>
+          <h3 className="text-lg font-bold text-white">Server Premium Invoice Review &amp; Grant</h3>
           <p className="text-xs text-slate-400">
-            Approve pembayaran QRIS manual atau tambahkan akun Premium langsung via Discord User ID (atau pakai `/premium grant` di Discord).
+            Approve pembayaran QRIS/PayPal atau aktifkan rank Premium langsung ke Server Discord (atau pakai `/premium grant` di Discord).
           </p>
         </div>
         <button onClick={load} className="rounded-xl bg-purple-600 px-4 py-2 text-xs font-bold text-white">
@@ -755,38 +950,66 @@ export function AdminPremiumPanel({
       </div>
 
       <div className="rounded-xl border border-purple-500/20 bg-black/30 p-3 space-y-2 text-xs">
-        <p className="font-bold text-purple-200">👑 Add / Grant Premium Account</p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="font-bold text-purple-200">👑 Add / Grant Server Premium</p>
+          <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+            🤖 Bot join di {guilds.length} server
+          </span>
+        </div>
+        {guilds.length > 0 ? (
+          <select
+            value={grantGuildId}
+            onChange={(e) => setGrantGuildId(e.target.value)}
+            className="w-full rounded-lg border border-purple-500/30 bg-[#0D0B18] px-2.5 py-1.5 text-white"
+          >
+            <option value="">-- Pilih Server (Bot Joined) --</option>
+            {guilds.map((g: any) => (
+              <option key={g.id} value={g.id}>
+                🤖 {g.name} ({g.id})
+              </option>
+            ))}
+          </select>
+        ) : (
+          <p className="rounded-lg border border-purple-500/20 bg-black/40 px-2.5 py-1.5 text-slate-400">
+            Bot belum mendeteksi server yang di-join (atau bot sedang offline) — isi Discord Server ID manual di bawah.
+          </p>
+        )}
         <div className="grid gap-2 sm:grid-cols-4">
           <input
-            value={grantUserId}
-            onChange={(e) => setGrantUserId(e.target.value)}
-            placeholder="Discord User ID"
+            value={grantGuildId}
+            onChange={(e) => setGrantGuildId(e.target.value)}
+            placeholder="Discord Server ID (Guild ID)"
             className="rounded-lg border border-purple-500/30 bg-black/50 px-2.5 py-1.5 text-white sm:col-span-2"
           />
           <select
             value={grantTier}
-            onChange={(e) => setGrantTier(e.target.value)}
+            onChange={(e) => {
+              const t = e.target.value;
+              setGrantTier(t);
+              if (t === "elite") setGrantDays("");
+              else if (!grantDays) setGrantDays("30");
+            }}
             className="rounded-lg border border-purple-500/30 bg-black/50 px-2.5 py-1.5 text-white"
           >
-            <option value="basic">Basic ($2)</option>
-            <option value="pro">Pro ($5)</option>
-            <option value="elite">Elite ($10)</option>
+            <option value="basic">Basic ($2 / 30d)</option>
+            <option value="pro">Pro ($5 / 30d)</option>
+            <option value="elite">Elite ($10 / Permanent)</option>
           </select>
           <input
             type="number"
             min={1}
-            max={3650}
+            max={36500}
             value={grantDays}
             onChange={(e) => setGrantDays(e.target.value)}
-            placeholder="Days (30)"
+            placeholder={grantTier === "elite" ? "Permanent" : "Days (30)"}
             className="rounded-lg border border-purple-500/30 bg-black/50 px-2.5 py-1.5 text-white"
           />
         </div>
         <button
-          onClick={grantAccount}
+          onClick={grantServer}
           className="rounded-lg bg-indigo-600 px-3 py-1.5 font-bold text-white hover:brightness-110"
         >
-          Activate Premium
+          Activate Server Premium
         </button>
       </div>
 
@@ -810,7 +1033,9 @@ export function AdminPremiumPanel({
             {(data.pending || []).map((p: any) => (
               <div key={p.id} className="rounded-xl border border-purple-500/20 bg-black/40 p-3 text-xs">
                 <div className="flex items-center justify-between">
-                  <b className="text-white">#{p.id} • {TIER_ICONS[p.tier]} {p.tier} • user {p.user_id}</b>
+                  <b className="text-white">
+                    #{p.id} • {TIER_ICONS[p.tier]} {p.tier} • server {p.guild_id || "personal"} • user {p.user_id}
+                  </b>
                   <span className="text-amber-300">${(p.amount_usd_cents / 100).toFixed(2)}</span>
                 </div>
                 <p className="mt-1 text-slate-400">

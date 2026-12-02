@@ -317,40 +317,48 @@ pub fn build_ecosystem_commands() -> Vec<Command> {
 
         CommandBuilder::new(
             "premium",
-            "Premium membership: Basic $2, Pro $5, Elite $10 (QRIS) + top.gg vote bonus",
+            "Premium membership: Basic $2, Pro $5, Elite $10 Permanent (QRIS/PayPal) + top.gg vote",
             CommandType::ChatInput,
         )
             .option(SubCommandBuilder::new("status", "Lihat status Premium, rank aktif & masa berlaku"))
             .option(SubCommandBuilder::new("tiers", "Lihat daftar rank Premium & harga"))
             .option(
-                SubCommandBuilder::new("buy", "Pesan Premium (bayar QRIS & kirim bukti ke channel)")
+                SubCommandBuilder::new("buy", "Pesan Premium via QRIS Indonesia atau PayPal")
                     .option(
                         StringBuilder::new("tier", "Pilih rank Premium")
                             .required(true)
                             .choices([
-                                ("Basic — $2 / 30 hari", "basic"),
-                                ("Pro — $5 / 30 hari", "pro"),
-                                ("Elite — $10 / 30 hari", "elite"),
-                            ]),
-                    ),
-            )
-            .option(SubCommandBuilder::new("invoices", "Lihat invoice Premium milikmu"))
-            .option(
-                SubCommandBuilder::new("grant", "[Admin] Aktifkan Premium langsung ke akun Discord")
-                    .option(UserBuilder::new("user", "Target user Discord").required(true))
-                    .option(
-                        StringBuilder::new("tier", "Pilih rank Premium")
-                            .required(true)
-                            .choices([
-                                ("Basic — $2 / 30 hari", "basic"),
-                                ("Pro — $5 / 30 hari", "pro"),
-                                ("Elite — $10 / 30 hari", "elite"),
+                                ("Basic — $2 / Rp 30rb (30 hari)", "basic"),
+                                ("Pro — $5 / Rp 75rb (30 hari)", "pro"),
+                                ("Elite — $10 / Rp 150rb (Permanent)", "elite"),
                             ]),
                     )
                     .option(
-                        IntegerBuilder::new("days", "Durasi dalam hari (default: 30)")
+                        StringBuilder::new("method", "Metode pembayaran (default: QRIS Indonesia)")
+                            .choices([
+                                ("QRIS Indonesia (Rupiah)", "qris"),
+                                ("PayPal (USD)", "paypal"),
+                            ]),
+                    )
+                    .option(StringBuilder::new("server_id", "ID Server Discord target (default: server ini)")),
+            )
+            .option(SubCommandBuilder::new("invoices", "Lihat invoice Premium milik server ini"))
+            .option(
+                SubCommandBuilder::new("grant", "[Admin] Aktifkan rank Premium langsung ke Server Discord")
+                    .option(
+                        StringBuilder::new("tier", "Pilih rank Premium")
+                            .required(true)
+                            .choices([
+                                ("Basic — $2 / Rp 32rb (30 hari)", "basic"),
+                                ("Pro — $5 / Rp 80rb (30 hari)", "pro"),
+                                ("Elite — $10 / Rp 160rb (Permanent)", "elite"),
+                            ]),
+                    )
+                    .option(StringBuilder::new("server_id", "ID Server Discord target (default: server ini)"))
+                    .option(
+                        IntegerBuilder::new("days", "Durasi hari (opsional; Elite otomatis Permanent jika kosong)")
                             .min_value(1)
-                            .max_value(3650),
+                            .max_value(36500),
                     ),
             )
             .option(
@@ -423,24 +431,9 @@ fn sub_user_id(opts: &[CommandDataOption], name: &str) -> Option<String> {
     })
 }
 
-fn sub_resolved_user<'a>(
-    data: &'a CommandData,
-    opts: &[CommandDataOption],
-    name: &str,
-) -> Option<&'a twilight_model::user::User> {
-    let uid = opts.iter().find(|o| o.name == name).and_then(|o| {
-        if let CommandOptionValue::User(uid) = &o.value {
-            Some(*uid)
-        } else {
-            None
-        }
-    })?;
-    data.resolved.as_ref()?.users.get(&uid)
-}
-
 pub async fn handle_ecosystem_command(
     ctx: &BotContext,
-    _interaction: &Interaction,
+    interaction: &Interaction,
     data: &CommandData,
     actor_id: &str,
     player: &Player,
@@ -449,6 +442,7 @@ pub async fn handle_ecosystem_command(
     let db = &ctx.db;
     let rpg_mgr = &ctx.rpg_battles;
     let (sub, opts) = subcommand_parts(data);
+    let current_guild_id = interaction.guild_id.map(|g| g.get().to_string());
 
     let resp = match data.name.as_str() {
         "rpg" => match sub {
@@ -1132,13 +1126,32 @@ pub async fn handle_ecosystem_command(
 
         "premium" => match sub {
             "tiers" => {
-                let active = PremiumService::active_tier(db, actor_id).await;
+                let active = PremiumService::active_tier_for(
+                    db,
+                    current_guild_id.as_deref(),
+                    Some(actor_id),
+                )
+                .await;
                 v2_response(ecosystem_views::render_premium_tiers_v2(active.as_ref(), lang))
             }
             "status" => {
-                let active = PremiumService::active_tier(db, actor_id).await;
-                let ent = PremiumService::active_entitlement(db, actor_id).await?;
-                let purchases = PremiumService::list_user_purchases(db, actor_id, 5).await?;
+                let active = PremiumService::active_tier_for(
+                    db,
+                    current_guild_id.as_deref(),
+                    Some(actor_id),
+                )
+                .await;
+                let ent = PremiumService::active_entitlement_for(
+                    db,
+                    current_guild_id.as_deref(),
+                    Some(actor_id),
+                )
+                .await?;
+                let purchases = if let Some(gid) = current_guild_id.as_deref() {
+                    PremiumService::list_server_purchases(db, gid, 5).await?
+                } else {
+                    PremiumService::list_user_purchases(db, actor_id, 5).await?
+                };
                 v2_response(ecosystem_views::render_premium_status_v2(
                     active.as_ref(),
                     ent.as_ref(),
@@ -1147,9 +1160,23 @@ pub async fn handle_ecosystem_command(
                 ))
             }
             "invoices" => {
-                let purchases = PremiumService::list_user_purchases(db, actor_id, 10).await?;
-                let active = PremiumService::active_tier(db, actor_id).await;
-                let ent = PremiumService::active_entitlement(db, actor_id).await?;
+                let purchases = if let Some(gid) = current_guild_id.as_deref() {
+                    PremiumService::list_server_purchases(db, gid, 10).await?
+                } else {
+                    PremiumService::list_user_purchases(db, actor_id, 10).await?
+                };
+                let active = PremiumService::active_tier_for(
+                    db,
+                    current_guild_id.as_deref(),
+                    Some(actor_id),
+                )
+                .await;
+                let ent = PremiumService::active_entitlement_for(
+                    db,
+                    current_guild_id.as_deref(),
+                    Some(actor_id),
+                )
+                .await?;
                 v2_response(ecosystem_views::render_premium_status_v2(
                     active.as_ref(),
                     ent.as_ref(),
@@ -1158,10 +1185,38 @@ pub async fn handle_ecosystem_command(
                 ))
             }
             "buy" => {
+                let target_guild = sub_str(opts, "server_id")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .or_else(|| current_guild_id.clone())
+                    .ok_or_else(|| {
+                        VexoraError::Validation(
+                            tr(
+                                lang,
+                                "Run `/premium buy` inside a Discord server or provide `server_id`.",
+                                "Jalankan `/premium buy` di dalam server Discord atau isi `server_id` target.",
+                            )
+                            .into(),
+                        )
+                    })?;
+                if !target_guild.chars().all(|c| c.is_ascii_digit()) {
+                    return Err(VexoraError::Validation(
+                        tr(lang, "Invalid Discord Server ID.", "ID Server Discord tidak valid.").into(),
+                    ));
+                }
                 let tier_raw = sub_str(opts, "tier").unwrap_or("");
                 let tier = PremiumTier::from_str(tier_raw)
                     .ok_or_else(|| VexoraError::Validation(tr(lang, "Invalid premium rank.", "Rank premium tidak valid.").into()))?;
-                let purchase = PremiumService::create_purchase(db, actor_id, tier).await?;
+                let method = sub_str(opts, "method").unwrap_or("qris");
+                let purchase = PremiumService::create_purchase_for_server(
+                    db,
+                    actor_id,
+                    Some(&target_guild),
+                    tier,
+                    method,
+                )
+                .await?;
                 let http_notify = Arc::clone(&ctx.http);
                 let purchase_notify = purchase.clone();
                 tokio::spawn(async move {
@@ -1170,9 +1225,9 @@ pub async fn handle_ecosystem_command(
                 });
                 let ch_url =
                     crate::premium::proof_channel_url(ctx.proof_channel_guild_id.as_deref());
-                let purchases = PremiumService::list_user_purchases(db, actor_id, 5).await?;
-                let ent = PremiumService::active_entitlement(db, actor_id).await?;
-                let active = PremiumService::active_tier(db, actor_id).await;
+                let purchases = PremiumService::list_server_purchases(db, &target_guild, 5).await?;
+                let ent = PremiumService::active_entitlement_for(db, Some(&target_guild), None).await?;
+                let active = PremiumService::active_tier_for(db, Some(&target_guild), None).await;
                 let mut comps = ecosystem_views::render_premium_status_v2(
                     active.as_ref(),
                     ent.as_ref(),
@@ -1185,74 +1240,100 @@ pub async fn handle_ecosystem_command(
                     &ch_url,
                     lang,
                 ));
-                v2_response_with_attachments(comps, vec![views::support_qris_attachment()])
+                let att = if purchase.payment_method.eq_ignore_ascii_case("paypal") {
+                    views::support_paypal_attachment()
+                } else {
+                    views::support_qris_attachment()
+                };
+                v2_response_with_attachments(comps, vec![att])
             }
             "grant" => {
                 if !ctx.is_admin(actor_id) {
                     return Err(VexoraError::Validation(
                         tr(
                             lang,
-                            "Only bot admins (`ADMIN_USER_IDS`) can grant Premium directly.",
-                            "Hanya admin bot (`ADMIN_USER_IDS`) yang dapat menambahkan akun Premium.",
+                            "Only bot admins (`ADMIN_USER_IDS`) can grant Server Premium.",
+                            "Hanya admin bot (`ADMIN_USER_IDS`) yang dapat menambahkan rank Server Premium.",
                         )
                         .into(),
                     ));
                 }
-                let target_id = sub_user_id(opts, "user").ok_or_else(|| {
-                    VexoraError::Validation(
-                        tr(lang, "Target Discord user is required.", "User Discord target wajib diisi.").into(),
-                    )
-                })?;
-                if let Some(u) = sub_resolved_user(data, opts, "user") {
-                    let disp = crate::commands::user_display_name(u);
-                    let av = crate::commands::user_avatar_url(u);
-                    db.ensure_player(&target_id, &u.name, &disp, Some(&av)).await?;
-                } else if db.find_player(&target_id).await?.is_none() {
-                    db.ensure_player(&target_id, &target_id, &target_id, None).await?;
+                let target_guild = sub_str(opts, "server_id")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .or_else(|| current_guild_id.clone())
+                    .ok_or_else(|| {
+                        VexoraError::Validation(
+                            tr(
+                                lang,
+                                "Run `/premium grant` inside a Discord server or provide `server_id`.",
+                                "Jalankan `/premium grant` di dalam server Discord atau isi `server_id` target.",
+                            )
+                            .into(),
+                        )
+                    })?;
+                if !target_guild.chars().all(|c| c.is_ascii_digit()) {
+                    return Err(VexoraError::Validation(
+                        tr(lang, "Invalid Discord Server ID.", "ID Server Discord tidak valid.").into(),
+                    ));
                 }
                 let tier_raw = sub_str(opts, "tier").unwrap_or("");
                 let tier = PremiumTier::from_str(tier_raw).ok_or_else(|| {
                     VexoraError::Validation(tr(lang, "Invalid premium rank.", "Rank premium tidak valid.").into())
                 })?;
-                let days = sub_int(opts, "days").unwrap_or(30).clamp(1, 3650);
-                let ent = PremiumService::grant_tier(
+                let custom_days = sub_int(opts, "days").map(|d| d.clamp(1, 36500));
+                let (duration_secs, dur_en, dur_id) = match custom_days {
+                    Some(d) => (d * 86_400, format!("{d} days"), format!("{d} hari")),
+                    None if tier.is_permanent() => (
+                        crate::premium::PREMIUM_PERMANENT_SECS,
+                        "Permanent".into(),
+                        "Permanent".into(),
+                    ),
+                    None => (
+                        crate::premium::PREMIUM_PERIOD_SECS,
+                        "30 days".into(),
+                        "30 hari".into(),
+                    ),
+                };
+                let ent = PremiumService::grant_tier_for_server(
                     db,
-                    &target_id,
+                    actor_id,
+                    Some(&target_guild),
                     tier,
                     "admin_grant",
-                    days * 86_400,
+                    duration_secs,
                 )
                 .await?;
                 let _ = db
                     .record_audit(
                         actor_id,
                         "admin:premium",
-                        "grant_tier",
-                        Some(&format!("user={target_id} tier={} days={days}", tier.as_str())),
+                        "grant_server_tier",
+                        Some(&format!(
+                            "guild={target_guild} tier={} secs={duration_secs}",
+                            tier.as_str()
+                        )),
                     )
                     .await;
-                let http_dm = Arc::clone(&ctx.http);
-                let target_dm = target_id.clone();
-                let tier_label = tier.label().to_string();
-                tokio::spawn(async move {
-                    crate::notifications::notify_premium_granted(
-                        http_dm,
-                        target_dm,
-                        tier_label,
-                        days,
-                    )
-                    .await;
-                });
                 let msg = match lang {
                     Lang::En => format!(
-                        "👑 **Premium Granted!**\n• **Account:** <@{target_id}> (`{target_id}`)\n• **Tier:** **{}**\n• **Duration:** **{days} days**\n• **Expires:** <t:{}:R>",
+                        "👑 **Server Premium Granted!**\n• **Server ID:** `{target_guild}` (active for **all members** in this server)\n• **Tier:** **{}**\n• **Duration:** **{dur_en}**{}",
                         tier.label(),
-                        ent.expires_at
+                        if crate::premium::is_permanent_entitlement(&ent) {
+                            String::new()
+                        } else {
+                            format!("\n• **Expires:** <t:{}:R>", ent.expires_at)
+                        }
                     ),
                     Lang::Id => format!(
-                        "👑 **Akun Premium Berhasil Ditambahkan!**\n• **Akun:** <@{target_id}> (`{target_id}`)\n• **Paket:** **{}**\n• **Durasi:** **{days} hari**\n• **Berlaku sampai:** <t:{}:R>",
+                        "👑 **Rank Premium Server Berhasil Diaktifkan!**\n• **Server ID:** `{target_guild}` (berlaku untuk **seluruh member** di server ini)\n• **Paket:** **{}**\n• **Durasi:** **{dur_id}**{}",
                         tier.label(),
-                        ent.expires_at
+                        if crate::premium::is_permanent_entitlement(&ent) {
+                            String::new()
+                        } else {
+                            format!("\n• **Berlaku sampai:** <t:{}:R>", ent.expires_at)
+                        }
                     ),
                 };
                 v2_response(vec![v2_container(COLOR_SUCCESS, vec![v2_text(msg)])])
@@ -1285,13 +1366,16 @@ pub async fn handle_ecosystem_command(
                 tokio::spawn(async move {
                     crate::notifications::notify_premium_decision(http_dm, p_dm).await;
                 });
+                let is_perm = PremiumTier::from_str(&purchase.tier).is_some_and(|t| t.is_permanent());
+                let dur_en = if is_perm { "Permanent" } else { "30 days" };
+                let dur_id = if is_perm { "Permanent" } else { "30 hari" };
                 let msg = match lang {
                     Lang::En => format!(
-                        "✅ **Invoice #{} approved!** <@{}> now has **{}** Premium for **30 days**.",
+                        "✅ **Invoice #{} approved!** <@{}> now has **{}** Premium (**{dur_en}**).",
                         purchase.id, purchase.user_id, purchase.tier
                     ),
                     Lang::Id => format!(
-                        "✅ **Invoice #{} disetujui!** <@{}> sekarang aktif **{}** Premium selama **30 hari**.",
+                        "✅ **Invoice #{} disetujui!** <@{}> sekarang aktif **{}** Premium (**{dur_id}**).",
                         purchase.id, purchase.user_id, purchase.tier
                     ),
                 };

@@ -1056,12 +1056,20 @@ pub fn render_premium_tiers_v2(
             .map(|p| format!("• {p}"))
             .collect::<Vec<_>>()
             .join("\n");
+        let dur_label = if t.is_permanent {
+            tr(lang, "Permanent", "Permanent").to_string()
+        } else {
+            format!("30 {}", tr(lang, "days", "hari"))
+        };
         children.push(v2_text(format!(
-            "{} **{}** — **${:.2}** / 30 {} • `{}`\n{}",
+            "{} **{}** — **${:.2}** (PayPal) | 🇮🇩 QRIS **Rp {}** _(Rp {} + admin/pajak Rp {})_ / **{}** • `{}`\n{}",
             t.badge,
             t.name,
             t.price_usd_cents as f64 / 100.0,
-            tr(lang, "days", "hari"),
+            format_coins(t.total_idr),
+            format_coins(t.price_idr),
+            format_coins(t.admin_fee_idr),
+            dur_label,
             t.tier,
             perks
         )));
@@ -1070,24 +1078,19 @@ pub fn render_premium_tiers_v2(
     let ch_id = crate::premium::proof_channel_id();
     children.push(v2_text(match lang {
         Lang::En => format!(
-            "Pay via QRIS using `/premium buy` or the web dashboard **Premium** tab, then send your transfer proof screenshot to <#{ch_id}> — or vote on **top.gg** for 1 hour of free Basic after every vote."
+            "Pay via **QRIS Indonesia** or **PayPal** using `/premium buy` or the web dashboard **Premium** tab, upload your transfer screenshot to send straight to <#{ch_id}> — or vote on **top.gg** for 1 hour of free Basic!"
         ),
         Lang::Id => format!(
-            "Beli via QRIS lewat `/premium buy` atau tab **Premium** di web dashboard, lalu kirim bukti transfer ke <#{ch_id}> — atau vote di **top.gg** untuk 1 jam Basic gratis setiap vote."
+            "Beli via **QRIS Indonesia** atau **PayPal** lewat `/premium buy` atau tab **Premium** di web dashboard, upload bukti transfer langsung terkirim ke <#{ch_id}> — atau vote di **top.gg** untuk 1 jam Basic gratis!"
         ),
     }));
     children.push(v2_action_row(vec![
-        v2_link_btn(
-            crate::premium::proof_channel_url(None),
-            tr(lang, "📩 Send QRIS Proof Channel", "📩 Channel Bukti TF QRIS"),
-            None,
-        ),
         v2_link_btn(topgg_vote_url(), tr(lang, "🗳️ Vote on top.gg", "🗳️ Vote di top.gg"), None),
     ]));
     vec![v2_container(COLOR_GOLD, children)]
 }
 
-/// Renders the QRIS invoice + payment instructions directing the user to the proof channel.
+/// Renders the QRIS / PayPal invoice + payment instructions directing the user to the proof channel.
 pub fn render_premium_buy_v2(
     purchase: &crate::premium::PremiumPurchase,
     tier_label: &str,
@@ -1096,51 +1099,93 @@ pub fn render_premium_buy_v2(
 ) -> Vec<Component> {
     let ch_id = crate::premium::proof_channel_id();
     let price = purchase.amount_usd_cents as f64 / 100.0;
-    let body = match lang {
-        Lang::En => format!(
-            "## 🧾 QRIS Invoice #{} — {}\n\
-             • **Amount:** **${price:.2}** / 30 days\n\
-             • **Merchant:** **FAHPS** (`A01`) • NMID: `ID1026576996890`\n\n\
-             **Next step:**\n\
-             1. Scan the QRIS below with GoPay, OVO, DANA, ShopeePay, or any M-Banking app.\n\
-             2. Go to <#{ch_id}> and send your **transfer screenshot** (include invoice **#{}**).\n\
-             3. Optionally click **Submit QRIS Reference** below to attach your transaction ID.\n\
-             4. An admin will approve and activate your Premium immediately!",
-            purchase.id, tier_label, purchase.id
-        ),
-        Lang::Id => format!(
-            "## 🧾 Invoice QRIS #{} — {}\n\
-             • **Total:** **${price:.2}** / 30 hari\n\
-             • **Merchant:** **FAHPS** (`A01`) • NMID: `ID1026576996890`\n\n\
-             **Langkah selanjutnya:**\n\
-             1. Scan QRIS di bawah lewat GoPay, OVO, DANA, ShopeePay, atau M-Banking.\n\
-             2. Masuk ke channel <#{ch_id}> lalu **kirim bukti transfer** (sertakan nomor invoice **#{}**).\n\
-             3. Opsional: klik **Kirim Ref Transaksi** di bawah untuk mencatat ID transaksi QRIS.\n\
-             4. Admin akan segera memverifikasi dan mengaktifkan Premium kamu!",
-            purchase.id, tier_label, purchase.id
-        ),
+    let tier_def = crate::premium::PremiumService::find_tier(&purchase.tier);
+    let base_idr = tier_def
+        .as_ref()
+        .map(|t| format_coins(t.price_idr))
+        .unwrap_or_else(|| format_coins((purchase.amount_usd_cents / 100) * 16_000));
+    let fee_idr = tier_def
+        .as_ref()
+        .map(|t| format_coins(t.admin_fee_idr))
+        .unwrap_or_else(|| "0".to_string());
+    let total_idr = tier_def
+        .as_ref()
+        .map(|t| format_coins(t.total_idr))
+        .unwrap_or_else(|| base_idr.clone());
+    let is_perm = tier_def.as_ref().is_some_and(|t| t.is_permanent);
+    let dur_en = if is_perm { "Permanent" } else { "30 days" };
+    let dur_id = if is_perm { "Permanent" } else { "30 hari" };
+    let is_paypal = purchase.payment_method.eq_ignore_ascii_case("paypal");
+    let (pp_url, pp_email) = crate::premium::paypal_info();
+
+    let (body, att_url, att_desc) = if is_paypal {
+        let extra = match (pp_url.as_deref(), pp_email.as_deref()) {
+            (Some(u), Some(e)) => format!("\n• **PayPal:** `{e}` • {u}"),
+            (Some(u), None) => format!("\n• **PayPal.Me:** {u}"),
+            (None, Some(e)) => format!("\n• **PayPal Email:** `{e}`"),
+            (None, None) => String::new(),
+        };
+        let b = match lang {
+            Lang::En => format!(
+                "## 💳 PayPal Invoice #{} — {}\n\
+                 • **Amount:** **${price:.2}** / **{dur_en}** (no IDR fee){extra}\n\n\
+                 **Next step:**\n\
+                 1. Scan the **PayPal QR code** below to pay **${price:.2}**.\n\
+                 2. Send your receipt screenshot in <#{ch_id}> (include invoice **#{}**) or upload it in the Web Dashboard.\n\
+                 3. An admin will approve and activate Server Premium immediately!",
+                purchase.id, tier_label, purchase.id
+            ),
+            Lang::Id => format!(
+                "## 💳 Invoice PayPal #{} — {}\n\
+                 • **Total:** **${price:.2}** / **{dur_id}** (tanpa biaya admin Rp){extra}\n\n\
+                 **Langkah selanjutnya:**\n\
+                 1. Scan **PayPal QR code** di bawah sebesar **${price:.2}**.\n\
+                 2. Kirim screenshot bukti transfer ke <#{ch_id}> (sertakan **#{}**) atau upload di Web Dashboard.\n\
+                 3. Admin akan segera memverifikasi dan mengaktifkan Rank Server kamu!",
+                purchase.id, tier_label, purchase.id
+            ),
+        };
+        (b, "attachment://paypal.png", "PayPal QR VEXORA — International USD")
+    } else {
+        let b = match lang {
+            Lang::En => format!(
+                "## 🧾 QRIS Indonesia Invoice #{} — {}\n\
+                 • **Price:** **Rp {base_idr}** (**${price:.2}**) + Admin/Tax **Rp {fee_idr}**\n\
+                 • **Total Transfer:** **Rp {total_idr}** / **{dur_en}**\n\
+                 • **Merchant:** **FAHPS** (`A01`) • NMID: `ID1026576996890`\n\n\
+                 **Next step:**\n\
+                 1. Scan the QRIS below (GoPay, OVO, DANA, ShopeePay, BCA, Mandiri, BRI) for **Rp {total_idr}**.\n\
+                 2. Go to <#{ch_id}> and send your **transfer screenshot** (include **#{}**) or upload it in the Web Dashboard.\n\
+                 3. An admin will approve and activate Server Premium immediately!",
+                purchase.id, tier_label, purchase.id
+            ),
+            Lang::Id => format!(
+                "## 🧾 Invoice QRIS Indonesia #{} — {}\n\
+                 • **Harga:** **Rp {base_idr}** (**${price:.2}**) + Biaya Admin/Pajak **Rp {fee_idr}**\n\
+                 • **Total Transfer:** **Rp {total_idr}** / **{dur_id}**\n\
+                 • **Merchant:** **FAHPS** (`A01`) • NMID: `ID1026576996890`\n\n\
+                 **Langkah selanjutnya:**\n\
+                 1. Scan QRIS di bawah lewat GoPay, OVO, DANA, ShopeePay, atau M-Banking sebesar **Rp {total_idr}**.\n\
+                 2. Kirim screenshot bukti transfer ke <#{ch_id}> (sertakan nomor invoice **#{}**) atau upload langsung di Web Dashboard.\n\
+                 3. Admin akan segera memverifikasi dan mengaktifkan Rank Server kamu!",
+                purchase.id, tier_label, purchase.id
+            ),
+        };
+        (b, "attachment://qris.png", "QRIS Indonesia VEXORA — FAHPS (NMID: ID1026576996890)")
     };
+
+    let _ = proof_channel_url;
     vec![v2_container(
         COLOR_SUCCESS,
         vec![
             v2_text(body),
-            v2_media_gallery(vec![(
-                "attachment://qris.png",
-                Some("QRIS VEXORA — FAHPS (NMID: ID1026576996890)"),
+            v2_media_gallery(vec![(att_url, Some(att_desc))]),
+            v2_action_row(vec![v2_btn(
+                format!("eco:prem:submit:{}", purchase.id),
+                tr(lang, "🧾 Submit Payment Reference", "🧾 Kirim Ref Transaksi"),
+                ButtonStyle::Success,
+                false,
             )]),
-            v2_action_row(vec![
-                v2_link_btn(
-                    proof_channel_url,
-                    tr(lang, "📩 Send Transfer Proof in Channel", "📩 Kirim Bukti TF di Channel"),
-                    None,
-                ),
-                v2_btn(
-                    format!("eco:prem:submit:{}", purchase.id),
-                    tr(lang, "🧾 Submit QRIS Reference", "🧾 Kirim Ref Transaksi"),
-                    ButtonStyle::Success,
-                    false,
-                ),
-            ]),
         ],
     )]
 }
@@ -1175,16 +1220,26 @@ pub fn render_premium_status_v2(
 ) -> Vec<Component> {
     let status_line = match (active, entitlement) {
         (Some(t), Some(e)) => {
-            let secs = (e.expires_at - now_unix()).max(0);
-            format!(
-                "{} **{}** {} **{}** • {} **{}**",
-                t.badge,
-                t.name,
-                tr(lang, "active for another", "aktif selama"),
-                format_duration_lang(secs, lang),
-                tr(lang, "source", "sumber"),
-                e.source
-            )
+            if crate::premium::is_permanent_entitlement(e) {
+                format!(
+                    "{} **{}** — **♾️ Permanent** • {} **{}**",
+                    t.badge,
+                    t.name,
+                    tr(lang, "source", "sumber"),
+                    e.source
+                )
+            } else {
+                let secs = (e.expires_at - now_unix()).max(0);
+                format!(
+                    "{} **{}** {} **{}** • {} **{}**",
+                    t.badge,
+                    t.name,
+                    tr(lang, "active for another", "aktif selama"),
+                    format_duration_lang(secs, lang),
+                    tr(lang, "source", "sumber"),
+                    e.source
+                )
+            }
         }
         _ => tr(lang, "Inactive — unlock bonuses from Basic $2.", "Tidak aktif — buka bonus mulai Basic $2.").to_string(),
     };

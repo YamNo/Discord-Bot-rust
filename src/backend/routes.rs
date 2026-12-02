@@ -1440,28 +1440,56 @@ pub async fn public_premium_tiers(
     let proof_channel_id = crate::premium::proof_channel_id();
     let proof_channel_url =
         crate::premium::proof_channel_url(state.proof_channel_guild_id.as_deref());
+    let (paypal_me_url, paypal_email) = crate::premium::paypal_info();
     Ok(Json(serde_json::json!({
         "tiers": PremiumService::tiers(),
         "period_days": crate::premium::PREMIUM_PERIOD_SECS / 86_400,
         "vote_bonus_hours": crate::premium::VOTE_BONUS_SECS / 3_600,
         "vote_cooldown_hours": crate::premium::VOTE_COOLDOWN_SECS / 3_600,
+        "payment_methods": ["qris", "paypal"],
         "payment_method": "qris_manual",
         "merchant": "FAHPS",
         "nmid": "ID1026576996890",
         "qris_path": "/assets/qris.png",
+        "paypal_qr_path": "/assets/paypal.png",
+        "paypal_me_url": paypal_me_url,
+        "paypal_email": paypal_email,
         "proof_channel_id": proof_channel_id,
         "proof_channel_url": proof_channel_url,
     })))
 }
 
+#[derive(Deserialize, Default)]
+pub struct PremiumScopeQuery {
+    pub guild_id: Option<String>,
+}
+
 pub async fn me_premium(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
+    Query(q): Query<PremiumScopeQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let active = PremiumService::active_tier(&state.db, &user.user_id).await;
-    let entitlement = PremiumService::active_entitlement(&state.db, &user.user_id).await?;
-    let purchases = PremiumService::list_user_purchases(&state.db, &user.user_id, 20).await?;
+    let guild_id = q
+        .guild_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let active = PremiumService::active_tier_for(&state.db, guild_id, None).await;
+    let entitlement = PremiumService::active_entitlement_for(&state.db, guild_id, None).await?;
+    let mut purchases = if let Some(gid) = guild_id {
+        PremiumService::list_server_purchases(&state.db, gid, 20).await?
+    } else {
+        Vec::new()
+    };
+    let user_purchases = PremiumService::list_user_purchases(&state.db, &user.user_id, 20).await?;
+    for p in user_purchases {
+        if !purchases.iter().any(|existing| existing.id == p.id) {
+            purchases.push(p);
+        }
+    }
+    purchases.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     Ok(Json(serde_json::json!({
+        "guild_id": guild_id,
         "active_tier": active,
         "entitlement": entitlement,
         "purchases": purchases,
@@ -1471,6 +1499,10 @@ pub async fn me_premium(
 #[derive(Deserialize)]
 pub struct PremiumCreateReq {
     pub tier: String,
+    #[serde(default)]
+    pub payment_method: Option<String>,
+    #[serde(default)]
+    pub guild_id: Option<String>,
 }
 
 pub async fn me_premium_create(
@@ -1480,12 +1512,29 @@ pub async fn me_premium_create(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let tier = PremiumTier::from_str(&req.tier)
         .ok_or_else(|| ApiError::bad_request("Rank premium tidak valid (basic/pro/elite)."))?;
-    let purchase = PremiumService::create_purchase(&state.db, &user.user_id, tier).await?;
+    let guild_id = req
+        .guild_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::bad_request("Pilih Server Discord (guild_id) terlebih dahulu."))?;
+    if !guild_id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(ApiError::bad_request("Discord Server ID (guild_id) harus berupa angka."));
+    }
+    let method = req.payment_method.as_deref().unwrap_or("qris");
+    let purchase = PremiumService::create_purchase_for_server(
+        &state.db,
+        &user.user_id,
+        Some(guild_id),
+        tier,
+        method,
+    )
+    .await?;
     let http_bot = state.discord_http.clone();
     let http_client = state.http_client.clone();
     let p = purchase.clone();
     tokio::spawn(async move {
-        crate::notifications::notify_premium_qris_with_image(
+        let _ = crate::notifications::notify_premium_qris_with_image(
             http_bot,
             http_client,
             p,
@@ -1506,6 +1555,8 @@ pub async fn me_premium_create(
 pub struct PremiumProofReq {
     pub purchase_id: i64,
     #[serde(default)]
+    pub guild_id: Option<String>,
+    #[serde(default)]
     pub proof: String,
     #[serde(default)]
     pub image_data_url: Option<String>,
@@ -1516,6 +1567,19 @@ pub async fn me_premium_submit_proof(
     AuthUser(user): AuthUser,
     Json(req): Json<PremiumProofReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let target_guild = req
+        .guild_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(gid) = target_guild {
+        if !gid.chars().all(|c| c.is_ascii_digit()) {
+            return Err(ApiError::bad_request(
+                "Discord Server ID harus berupa angka.",
+            ));
+        }
+    }
+
     let uploaded_image = match req
         .image_data_url
         .as_deref()
@@ -1531,36 +1595,51 @@ pub async fn me_premium_submit_proof(
     };
 
     let trimmed_proof = req.proof.trim();
-    let stored_proof = match (trimmed_proof.is_empty(), &uploaded_image) {
-        (true, Some(img)) => format!("Screenshot bukti transfer ({})", img.filename),
-        (false, Some(img)) => format!("{trimmed_proof} | SS: {}", img.filename),
-        (false, None) => trimmed_proof.to_string(),
-        (true, None) => {
+    let stored_proof = match (trimmed_proof.is_empty(), &uploaded_image, target_guild) {
+        (true, Some(img), Some(gid)) => {
+            format!("Server ID: {gid} | SS: {}", img.filename)
+        }
+        (true, Some(img), None) => format!("Screenshot bukti transfer ({})", img.filename),
+        (false, Some(img), _) => format!("{trimmed_proof} | SS: {}", img.filename),
+        (false, None, _) => trimmed_proof.to_string(),
+        (true, None, Some(gid)) => format!("Server ID: {gid}"),
+        (true, None, None) => {
             return Err(ApiError::bad_request(
-                "Upload screenshot bukti transfer atau isi referensi QRIS terlebih dahulu.",
+                "Upload screenshot bukti transfer atau isi ID Server Discord terlebih dahulu.",
             ));
         }
     };
 
-    let purchase =
-        PremiumService::submit_proof(&state.db, req.purchase_id, &user.user_id, &stored_proof)
-            .await?;
-    let http_bot = state.discord_http.clone();
-    let http_client = state.http_client.clone();
-    let p = purchase.clone();
-    tokio::spawn(async move {
+    let purchase = PremiumService::submit_proof_with_server(
+        &state.db,
+        req.purchase_id,
+        &user.user_id,
+        target_guild,
+        &stored_proof,
+    )
+    .await?;
+    let delivery = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
         crate::notifications::notify_premium_qris_with_image(
-            http_bot,
-            http_client,
-            p,
+            state.discord_http.clone(),
+            state.http_client.clone(),
+            purchase.clone(),
             None,
             uploaded_image,
-        )
-        .await;
-    });
+        ),
+    )
+    .await;
+    let (discord_delivered, discord_via, discord_error) = match delivery {
+        Ok(Ok(via)) => (true, Some(via), None),
+        Ok(Err(err)) => (false, None, Some(err)),
+        Err(_) => (false, None, Some("Timeout mengirim ke Discord (>15s).".into())),
+    };
     Ok(Json(serde_json::json!({
         "ok": true,
         "purchase": purchase,
+        "discord_delivered": discord_delivered,
+        "discord_via": discord_via,
+        "discord_error": discord_error,
         "proof_channel_id": crate::premium::proof_channel_id(),
         "proof_channel_url": crate::premium::proof_channel_url(state.proof_channel_guild_id.as_deref()),
     })))
@@ -1651,7 +1730,10 @@ pub async fn admin_premium_reject(
 
 #[derive(Deserialize)]
 pub struct AdminPremiumGrantReq {
-    pub user_id: String,
+    #[serde(default)]
+    pub guild_id: Option<String>,
+    #[serde(default)]
+    pub user_id: Option<String>,
     pub tier: String,
     pub days: Option<i64>,
 }
@@ -1661,25 +1743,43 @@ pub async fn admin_premium_grant(
     AdminUser(admin): AdminUser,
     Json(req): Json<AdminPremiumGrantReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let target_id = req.user_id.trim().to_string();
-    if target_id.is_empty() || !target_id.chars().all(|c| c.is_ascii_digit()) {
-        return Err(ApiError::bad_request("Discord User ID target tidak valid."));
-    }
     let tier = PremiumTier::from_str(&req.tier)
         .ok_or_else(|| ApiError::bad_request("Rank premium tidak valid (basic/pro/elite)."))?;
-    let days = req.days.unwrap_or(30).clamp(1, 3650);
-    if state.db.find_player(&target_id).await?.is_none() {
+    let guild_id = req
+        .guild_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::bad_request("Discord Server ID (guild_id) wajib diisi."))?
+        .to_string();
+    if !guild_id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(ApiError::bad_request("Discord Server ID tidak valid."));
+    }
+    let duration_secs = match req.days.map(|d| d.clamp(1, 36500)) {
+        Some(d) => d * 86_400,
+        None if tier.is_permanent() => crate::premium::PREMIUM_PERMANENT_SECS,
+        None => crate::premium::PREMIUM_PERIOD_SECS,
+    };
+    let owner_id = req
+        .user_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&admin.user_id)
+        .to_string();
+    if state.db.find_player(&owner_id).await?.is_none() {
         state
             .db
-            .ensure_player(&target_id, &target_id, &target_id, None)
+            .ensure_player(&owner_id, &owner_id, &owner_id, None)
             .await?;
     }
-    let ent = PremiumService::grant_tier(
+    let ent = PremiumService::grant_tier_for_server(
         &state.db,
-        &target_id,
+        &owner_id,
+        Some(&guild_id),
         tier,
         "admin_grant",
-        days * 86_400,
+        duration_secs,
     )
     .await?;
     let _ = state
@@ -1687,17 +1787,13 @@ pub async fn admin_premium_grant(
         .record_audit(
             &admin.user_id,
             "admin:premium",
-            "grant_tier",
-            Some(&format!("user={target_id} tier={} days={days}", tier.as_str())),
+            "grant_server_tier",
+            Some(&format!(
+                "guild={guild_id} tier={} secs={duration_secs}",
+                tier.as_str()
+            )),
         )
         .await;
-    if let Some(http) = state.discord_http.clone() {
-        let uid = target_id.clone();
-        let label = tier.label().to_string();
-        tokio::spawn(async move {
-            crate::notifications::notify_premium_granted(http, uid, label, days).await;
-        });
-    }
     Ok(Json(serde_json::json!({ "ok": true, "entitlement": ent })))
 }
 

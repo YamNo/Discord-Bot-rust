@@ -152,7 +152,7 @@ pub async fn settle_solo(
 
     let (xp_mult, economy_mult) = db.server_reward_multipliers(session.guild_id.as_deref()).await;
     let (prem_xp_mult, prem_coin_mult) =
-        PremiumService::reward_multipliers(db, &session.owner_id).await;
+        PremiumService::reward_multipliers_for(db, session.guild_id.as_deref(), &session.owner_id).await;
     let scaled_coins =
         ((final_coins as f64) * economy_mult * prem_coin_mult).round().max(0.0) as i64;
     let scaled_xp = ((xp as f64) * xp_mult * prem_xp_mult).round().max(0.0) as i64;
@@ -279,7 +279,7 @@ pub async fn settle_multiplayer(
         };
         let sc = scores.get(&p.user_id).copied().unwrap_or(0);
         let (prem_xp_mult, prem_coin_mult) =
-            PremiumService::reward_multipliers(db, &p.user_id).await;
+            PremiumService::reward_multipliers_for(db, session.guild_id.as_deref(), &p.user_id).await;
         let scaled_coins =
             ((coins as f64) * economy_mult * prem_coin_mult).round().max(0.0) as i64;
         let scaled_xp = ((xp as f64) * xp_mult * prem_xp_mult).round().max(0.0) as i64;

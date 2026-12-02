@@ -1,6 +1,6 @@
 pub mod ecosystem;
 
-use crate::cache::CacheService;
+use crate::cache::{BotGuildInfo, CacheService};
 use crate::commands::{
     as_command_data, build_commands, ecosystem_views, format_claim_banner, handle_slash_command,
     ok_toast, user_avatar_url, user_display_name, views,
@@ -46,6 +46,7 @@ use twilight_model::{
         MessageFlags,
         component::{ButtonStyle, Component, TextInputStyle},
     },
+    gateway::payload::incoming::GuildCreate,
     http::interaction::InteractionResponse,
     id::{
         Id,
@@ -133,6 +134,20 @@ pub async fn handle_event(ctx: Arc<BotContext>, event: Event) -> anyhow::Result<
                 "Vexora Discord Gaming Bot ONLINE!"
             );
             ctx.sync_commands_once().await;
+        }
+        Event::GuildCreate(guild_create) => {
+            if let GuildCreate::Available(guild) = guild_create.as_ref() {
+                ctx.cache.upsert_bot_guild(BotGuildInfo {
+                    id: guild.id.to_string(),
+                    name: guild.name.clone(),
+                    icon: guild.icon.map(|i| i.to_string()),
+                });
+            }
+        }
+        Event::GuildDelete(guild_delete) => {
+            if guild_delete.unavailable != Some(true) {
+                ctx.cache.remove_bot_guild(&guild_delete.id.to_string());
+            }
         }
         Event::InteractionCreate(boxed) => {
             let interaction = boxed.0;
@@ -375,7 +390,10 @@ async fn handle_component_interaction(
         if target == "support" {
             let (discord_url, web_url) = views::support_urls();
             let comps = views::render_support_v2(&discord_url, &web_url, lang);
-            let atts = vec![views::support_qris_attachment()];
+            let atts = vec![
+                views::support_qris_attachment(),
+                views::support_paypal_attachment(),
+            ];
             let resp = if message_is_v2(interaction) {
                 v2_update_with_attachments(comps, atts)
             } else {
@@ -404,9 +422,14 @@ async fn handle_component_interaction(
                             .map(|a| a.badge.to_string())
                     })
                     .collect();
-                let premium_badge = crate::premium::PremiumService::active_tier(&ctx.db, &user_id)
-                    .await
-                    .map(|t| t.badge);
+                let guild_str = interaction.guild_id.map(|g| g.get().to_string());
+                let premium_badge = crate::premium::PremiumService::active_tier_for(
+                    &ctx.db,
+                    guild_str.as_deref(),
+                    Some(&user_id),
+                )
+                .await
+                .map(|t| t.badge);
                 views::render_profile_card_v2(&player, rank, &badges, true, premium_badge.as_deref(), lang)
             }
             "leaderboard" => {
@@ -643,8 +666,12 @@ async fn handle_component_interaction(
 
     // 6. Economy Actions & Modals
     if cid == "econ:daily" || cid == "econ:weekly" || cid == "econ:work" {
+        let guild_str = interaction.guild_id.map(|g| g.get().to_string());
         let receipt = match cid {
-            "econ:daily" => EconomyService::claim_daily_lang(&ctx.db, &user_id, lang).await?,
+            "econ:daily" => {
+                EconomyService::claim_daily_in_guild(&ctx.db, &user_id, guild_str.as_deref(), lang)
+                    .await?
+            }
             "econ:weekly" => EconomyService::claim_weekly_lang(&ctx.db, &user_id, lang).await?,
             _ => EconomyService::work_lang(&ctx.db, &user_id, lang).await?,
         };
