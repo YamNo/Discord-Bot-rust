@@ -441,139 +441,22 @@ pub async fn notify_premium_qris_channel(
     .await;
 }
 
-/// Sends a payment invoice & optional uploaded screenshot either to `PREMIUM_PROOF_WEBHOOK_URL`
-/// (Discord Webhook) or directly via the bot to `PREMIUM_PROOF_CHANNEL_ID` (`1577309391462334514`).
+/// Sends a payment invoice & optional uploaded screenshot directly via the bot
+/// to `1577309391462334514` (`proof_channel_id()`).
+/// Note: Discord Webhook (`PREMIUM_PROOF_WEBHOOK_URL`) is handled by the Next.js web env.
 pub async fn notify_premium_qris_with_image(
     http_bot: Option<Arc<HttpClient>>,
-    http_client: reqwest::Client,
+    _http_client: reqwest::Client,
     purchase: PremiumPurchase,
     subtitle: Option<String>,
     image: Option<UploadedProofImage>,
 ) -> Result<&'static str, String> {
-    let webhook_url = std::env::var("PREMIUM_PROOF_WEBHOOK_URL")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    let mut last_err: Option<String> = None;
-
-    if let Some(url) = webhook_url {
-        let tier_def = PremiumService::find_tier(&purchase.tier);
-        let tier_label = tier_def
-            .as_ref()
-            .map(|t| t.badge.to_string())
-            .unwrap_or_else(|| purchase.tier.to_uppercase());
-        let duration_txt = if tier_def.as_ref().is_some_and(|t| t.is_permanent) {
-            "Permanent"
-        } else {
-            "30 hari"
-        };
-        let is_paypal = purchase.payment_method.eq_ignore_ascii_case("paypal");
-        let idr_txt = if is_paypal {
-            String::new()
-        } else {
-            tier_def
-                .as_ref()
-                .map(|t| {
-                    format!(
-                        " / Rp {} (+fee Rp {})",
-                        crate::utils::formatting::format_coins(t.total_idr),
-                        crate::utils::formatting::format_coins(t.admin_fee_idr)
-                    )
-                })
-                .unwrap_or_default()
-        };
-        let method_label = if is_paypal {
-            "PayPal"
-        } else {
-            "QRIS Indonesia"
-        };
-        let proof_val = purchase
-            .proof
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("Menunggu bukti transfer")
-            .to_string();
-        let desc = subtitle.clone().unwrap_or_else(|| {
-            if image.is_some() {
-                format!("📩 **Screenshot bukti transfer ({method_label}) diupload dari Web Dashboard!**")
-            } else {
-                format!("🧾 **Update order Premium ({method_label}).**")
-            }
-        });
-        let server_val = purchase
-            .guild_id
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Personal");
-        let mut embed = serde_json::json!({
-            "title": format!("🧾 Premium Invoice #{}", purchase.id),
-            "description": desc,
-            "color": COLOR_GOLD,
-            "fields": [
-                { "name": "Server ID", "value": format!("`{server_val}`"), "inline": true },
-                { "name": "Buyer", "value": format!("<@{}> (`{}`)", purchase.user_id, purchase.user_id), "inline": true },
-                { "name": "Paket", "value": format!("{tier_label} — ${:.2}{idr_txt} ({duration_txt})", purchase.amount_usd_cents as f64 / 100.0), "inline": true },
-                { "name": "Metode", "value": method_label, "inline": true },
-                { "name": "Status", "value": purchase.status, "inline": true },
-                { "name": "Bukti / Ref", "value": proof_val, "inline": false },
-            ],
-            "footer": { "text": format!("Approve: /premium approve invoice_id:{} | Web Admin", purchase.id) },
-            "timestamp": chrono::Utc::now().to_rfc3339(),
-        });
-        if let Some(img) = &image {
-            embed["image"] = serde_json::json!({ "url": format!("attachment://{}", img.filename) });
-        }
-        let mut payload = serde_json::json!({
-            "username": "VEXORA Payment Proof",
-            "embeds": [embed],
-        });
-        if let Some(img) = &image {
-            payload["attachments"] = serde_json::json!([{
-                "id": 0,
-                "filename": img.filename,
-                "description": "Screenshot bukti transfer"
-            }]);
-        }
-        let resp = if let Some(img) = &image {
-            let (ct, body) = build_discord_webhook_file_multipart(
-                &payload,
-                &img.filename,
-                &img.content_type,
-                &img.bytes,
-            );
-            http_client
-                .post(&url)
-                .header(reqwest::header::CONTENT_TYPE, ct)
-                .body(body)
-                .send()
-                .await
-        } else {
-            http_client.post(&url).json(&payload).send().await
-        };
-        match resp {
-            Ok(r) if r.status().is_success() => return Ok("webhook"),
-            Ok(r) => {
-                let status = r.status();
-                let txt = r.text().await.unwrap_or_default();
-                let msg = format!("Webhook HTTP {status}: {txt}");
-                warn!(error = %msg, "PREMIUM_PROOF_WEBHOOK_URL gagal; fallback ke bot channel");
-                last_err = Some(msg);
-            }
-            Err(err) => {
-                let msg = format!("Webhook request error: {err}");
-                warn!(error = %msg, "PREMIUM_PROOF_WEBHOOK_URL error; fallback ke bot channel");
-                last_err = Some(msg);
-            }
-        }
-    }
-
     let Some(http) = http_bot else {
-        return Err(last_err.unwrap_or_else(|| "Bot Discord HTTP client belum tersedia.".into()));
+        return Err("Bot Discord HTTP client belum tersedia.".into());
     };
     let raw_cid = proof_channel_id();
     let Some(channel_id) = parse_channel_id(&raw_cid) else {
-        let msg = format!("PREMIUM_PROOF_CHANNEL_ID tidak valid: {raw_cid}");
+        let msg = format!("Proof channel ID tidak valid: {raw_cid}");
         warn!("{msg}");
         return Err(msg);
     };

@@ -1560,6 +1560,8 @@ pub struct PremiumProofReq {
     pub proof: String,
     #[serde(default)]
     pub image_data_url: Option<String>,
+    #[serde(default)]
+    pub skip_discord: bool,
 }
 
 pub async fn me_premium_submit_proof(
@@ -1618,21 +1620,25 @@ pub async fn me_premium_submit_proof(
         &stored_proof,
     )
     .await?;
-    let delivery = tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        crate::notifications::notify_premium_qris_with_image(
-            state.discord_http.clone(),
-            state.http_client.clone(),
-            purchase.clone(),
-            None,
-            uploaded_image,
-        ),
-    )
-    .await;
-    let (discord_delivered, discord_via, discord_error) = match delivery {
-        Ok(Ok(via)) => (true, Some(via), None),
-        Ok(Err(err)) => (false, None, Some(err)),
-        Err(_) => (false, None, Some("Timeout mengirim ke Discord (>15s).".into())),
+    let (discord_delivered, discord_via, discord_error) = if req.skip_discord {
+        (true, Some("web_webhook"), None)
+    } else {
+        let delivery = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            crate::notifications::notify_premium_qris_with_image(
+                state.discord_http.clone(),
+                state.http_client.clone(),
+                purchase.clone(),
+                None,
+                uploaded_image,
+            ),
+        )
+        .await;
+        match delivery {
+            Ok(Ok(via)) => (true, Some(via), None),
+            Ok(Err(err)) => (false, None, Some(err)),
+            Err(_) => (false, None, Some("Timeout mengirim ke Discord (>15s).".into())),
+        }
     };
     Ok(Json(serde_json::json!({
         "ok": true,

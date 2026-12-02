@@ -375,10 +375,25 @@ export function PremiumPanel({
   const [invoiceServerIds, setInvoiceServerIds] = useState<Record<number, string>>({});
   const [proofImages, setProofImages] = useState<Record<number, { dataUrl: string; name: string }>>({});
   const [uploadingId, setUploadingId] = useState<number | null>(null);
+  const [webEnv, setWebEnv] = useState<{
+    proof_channel_id?: string;
+    paypal_me_url?: string | null;
+    paypal_email?: string | null;
+    webhook_configured?: boolean;
+  } | null>(null);
 
   useEffect(() => {
     setServerData(data);
   }, [data]);
+
+  useEffect(() => {
+    fetch("/api/premium-proof")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((cfg) => {
+        if (cfg) setWebEnv(cfg);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const gid = selectedGuildId.trim();
@@ -393,9 +408,12 @@ export function PremiumPanel({
   const entitlement = activeData?.entitlement;
   const purchases: any[] = activeData?.purchases || [];
   const tierDefs: any[] = tiers?.tiers || [];
-  const proofChannelId = tiers?.proof_channel_id || "1577309391462334514";
-  const paypalMeUrl: string | null = tiers?.paypal_me_url || null;
-  const paypalEmail: string | null = tiers?.paypal_email || null;
+  const proofChannelId =
+    webEnv?.proof_channel_id || tiers?.proof_channel_id || "1577309391462334514";
+  const paypalMeUrl: string | null =
+    webEnv ? (webEnv.paypal_me_url ?? null) : (tiers?.paypal_me_url ?? null);
+  const paypalEmail: string | null =
+    webEnv ? (webEnv.paypal_email ?? null) : (tiers?.paypal_email ?? null);
   const isPermanentActive =
     entitlement && entitlement.expires_at - entitlement.starts_at >= 50 * 365 * 86_400;
   const selectedGuildName =
@@ -530,28 +548,58 @@ export function PremiumPanel({
     }
     setUploadingId(purchaseId);
     try {
+      let webDelivered = false;
+      let webErr: string | null = null;
+      try {
+        const wRes = await fetch("/api/premium-proof", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            purchase_id: purchaseId,
+            tier: purchase.tier,
+            payment_method: purchase.payment_method || "qris",
+            amount_usd_cents: purchase.amount_usd_cents,
+            guild_id: targetGuildId,
+            user_id: auth?.user?.user_id || purchase.user_id,
+            username: auth?.user?.username || auth?.user?.display_name || "",
+            proof: `Server ID: ${targetGuildId}`,
+            image_data_url: selectedImg?.dataUrl || null,
+          }),
+        });
+        const wJson = await wRes.json().catch(() => null);
+        if (wJson?.delivered) {
+          webDelivered = true;
+        } else if (wJson?.error) {
+          webErr = wJson.error;
+        }
+      } catch {
+        // Fallback ke backend bot channel jika route web tidak terjangkau
+      }
+
       const r = await apiFetch("/api/me/premium/proof", {
         method: "POST",
         body: JSON.stringify({
           purchase_id: purchaseId,
           guild_id: targetGuildId,
           proof: `Server ID: ${targetGuildId}`,
-          image_data_url: selectedImg?.dataUrl || null,
+          image_data_url: webDelivered ? null : (selectedImg?.dataUrl || null),
+          skip_discord: webDelivered,
         }),
       });
-      if (r.discord_delivered === false) {
+      if (!webDelivered && r.discord_delivered === false) {
+        const errMsg = webErr || r.discord_error || "cek webhook web env / izin bot";
         notify(
           false,
           id
-            ? `Bukti & Server ID tersimpan, tapi gagal kirim ke Discord: ${r.discord_error || "cek izin bot / webhook di VPS"}.`
-            : `Proof & Server ID saved, but Discord delivery failed: ${r.discord_error || "check bot permissions / webhook on VPS"}.`,
+            ? `Bukti & Server ID tersimpan, tapi gagal kirim ke Discord: ${errMsg}.`
+            : `Proof & Server ID saved, but Discord delivery failed: ${errMsg}.`,
         );
       } else {
         notify(
           true,
           id
-            ? `Bukti TF & screenshot untuk Server ${targetGuildId} terkirim ke Discord (#${r.proof_channel_id || proofChannelId})!`
-            : `Transfer proof & screenshot for Server ${targetGuildId} sent to Discord (#${r.proof_channel_id || proofChannelId})!`,
+            ? `Bukti TF & screenshot untuk Server ${targetGuildId} terkirim ke Discord (#${proofChannelId})!`
+            : `Transfer proof & screenshot for Server ${targetGuildId} sent to Discord (#${proofChannelId})!`,
         );
       }
       setProofImages((prev) => {
