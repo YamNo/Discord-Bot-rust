@@ -1764,16 +1764,20 @@ async fn test_premium_qris_channel_routing_and_admin_subcommands() {
 #[tokio::test]
 async fn bot_joined_guilds_cache_tracking() {
     let cache = CacheService::connect(None).await;
-    cache.upsert_bot_guild(vexora_bot::cache::BotGuildInfo {
+    cache.seed_initial_bot_guilds(vec!["200".to_string()]);
+
+    // Startup hydration returns false (not a fresh invite)
+    assert!(!cache.upsert_bot_guild(vexora_bot::cache::BotGuildInfo {
         id: "200".to_string(),
         name: "Nusa Studios".to_string(),
         icon: None,
-    });
-    cache.upsert_bot_guild(vexora_bot::cache::BotGuildInfo {
+    }));
+    // Fresh invite returns true
+    assert!(cache.upsert_bot_guild(vexora_bot::cache::BotGuildInfo {
         id: "100".to_string(),
         name: "Anomaly Network".to_string(),
         icon: Some("abc".to_string()),
-    });
+    }));
     assert!(cache.is_bot_in_guild("100"));
     assert!(cache.is_bot_in_guild("200"));
     assert!(!cache.is_bot_in_guild("999"));
@@ -1783,9 +1787,37 @@ async fn bot_joined_guilds_cache_tracking() {
     assert_eq!(listed[0].name, "Anomaly Network");
     assert_eq!(listed[1].name, "Nusa Studios");
 
-    cache.remove_bot_guild("100");
+    let removed = cache.remove_bot_guild("100");
+    assert_eq!(removed.as_ref().map(|g| g.name.as_str()), Some("Anomaly Network"));
     assert!(!cache.is_bot_in_guild("100"));
     assert_eq!(cache.list_bot_guilds().len(), 1);
+
+    assert_eq!(
+        vexora_bot::notifications::BOT_ACTIVITY_LOG_CHANNEL_ID,
+        1577497527354265702
+    );
+    let join_embed = vexora_bot::notifications::render_bot_guild_event_embed(
+        true,
+        "100",
+        "Anomaly Network",
+        Some("abc"),
+        Some("816943973486559304"),
+        Some(120),
+        2,
+    );
+    assert!(join_embed.title.as_deref().unwrap_or("").contains("Di-invite"));
+    assert!(join_embed.thumbnail.is_some());
+
+    let leave_embed = vexora_bot::notifications::render_bot_guild_event_embed(
+        false,
+        "100",
+        "Anomaly Network",
+        Some("abc"),
+        None,
+        None,
+        1,
+    );
+    assert!(leave_embed.title.as_deref().unwrap_or("").contains("Keluar"));
 
     cache.replace_bot_guilds(vec![vexora_bot::cache::BotGuildInfo {
         id: "300".to_string(),

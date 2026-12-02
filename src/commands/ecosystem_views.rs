@@ -1043,10 +1043,10 @@ pub fn render_premium_tiers_v2(
             t.name,
             tr(lang, "active now", "aktif sekarang")
         ),
-        None => tr(lang, "No active premium rank.", "Belum ada rank premium aktif.").to_string(),
+        None => tr(lang, "No active server premium rank.", "Belum ada rank premium server yang aktif.").to_string(),
     };
     let mut children = vec![
-        v2_text(format!("## 👑 VEXORA Premium Membership\n{active_line}")),
+        v2_text(format!("## 👑 VEXORA Server Premium Ranks\n{active_line}")),
         v2_divider(),
     ];
     for t in crate::premium::PremiumService::tiers() {
@@ -1062,7 +1062,7 @@ pub fn render_premium_tiers_v2(
             format!("30 {}", tr(lang, "days", "hari"))
         };
         children.push(v2_text(format!(
-            "{} **{}** — **${:.2}** (PayPal) | 🇮🇩 QRIS **Rp {}** _(Rp {} + admin/pajak Rp {})_ / **{}** • `{}`\n{}",
+            "{} **{}** — **${:.2}** (PayPal) | 🇮🇩 QRIS **Rp {}** _(Rp {} + fee Rp {})_ / **{}** • `{}`\n{}",
             t.badge,
             t.name,
             t.price_usd_cents as f64 / 100.0,
@@ -1137,7 +1137,7 @@ pub fn render_premium_buy_v2(
             ),
             Lang::Id => format!(
                 "## 💳 Invoice PayPal #{} — {}\n\
-                 • **Total:** **${price:.2}** / **{dur_id}** (tanpa biaya admin Rp){extra}\n\n\
+                 • **Total:** **${price:.2}** / **{dur_id}** (tanpa fee IDR){extra}\n\n\
                  **Langkah selanjutnya:**\n\
                  1. Scan **PayPal QR code** di bawah sebesar **${price:.2}**.\n\
                  2. Kirim screenshot bukti transfer ke <#{ch_id}> (sertakan **#{}**) atau upload di Web Dashboard.\n\
@@ -1150,7 +1150,7 @@ pub fn render_premium_buy_v2(
         let b = match lang {
             Lang::En => format!(
                 "## 🧾 QRIS Indonesia Invoice #{} — {}\n\
-                 • **Price:** **Rp {base_idr}** (**${price:.2}**) + Admin/Tax **Rp {fee_idr}**\n\
+                 • **Price:** **Rp {base_idr}** (**${price:.2}**) + Fee **Rp {fee_idr}**\n\
                  • **Total Transfer:** **Rp {total_idr}** / **{dur_en}**\n\
                  • **Merchant:** **FAHPS** (`A01`) • NMID: `ID1026576996890`\n\n\
                  **Next step:**\n\
@@ -1161,7 +1161,7 @@ pub fn render_premium_buy_v2(
             ),
             Lang::Id => format!(
                 "## 🧾 Invoice QRIS Indonesia #{} — {}\n\
-                 • **Harga:** **Rp {base_idr}** (**${price:.2}**) + Biaya Admin/Pajak **Rp {fee_idr}**\n\
+                 • **Harga:** **Rp {base_idr}** (**${price:.2}**) + Fee **Rp {fee_idr}**\n\
                  • **Total Transfer:** **Rp {total_idr}** / **{dur_id}**\n\
                  • **Merchant:** **FAHPS** (`A01`) • NMID: `ID1026576996890`\n\n\
                  **Langkah selanjutnya:**\n\

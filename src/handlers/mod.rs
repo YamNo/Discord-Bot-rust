@@ -133,20 +133,60 @@ pub async fn handle_event(ctx: Arc<BotContext>, event: Event) -> anyhow::Result<
                 guilds = ready.guilds.len(),
                 "Vexora Discord Gaming Bot ONLINE!"
             );
+            ctx.cache
+                .seed_initial_bot_guilds(ready.guilds.iter().map(|g| g.id.to_string()));
             ctx.sync_commands_once().await;
         }
         Event::GuildCreate(guild_create) => {
             if let GuildCreate::Available(guild) = guild_create.as_ref() {
-                ctx.cache.upsert_bot_guild(BotGuildInfo {
-                    id: guild.id.to_string(),
+                let guild_id = guild.id.to_string();
+                let icon_str = guild.icon.map(|i| i.to_string());
+                let is_new_invite = ctx.cache.upsert_bot_guild(BotGuildInfo {
+                    id: guild_id.clone(),
                     name: guild.name.clone(),
-                    icon: guild.icon.map(|i| i.to_string()),
+                    icon: icon_str.clone(),
                 });
+                if is_new_invite {
+                    let member_count = guild.member_count.or_else(|| {
+                        if guild.members.is_empty() {
+                            None
+                        } else {
+                            Some(guild.members.len() as u64)
+                        }
+                    });
+                    let owner_id = guild.owner_id.to_string();
+                    let total_guilds = ctx.cache.bot_guild_count();
+                    crate::notifications::notify_bot_guild_join(
+                        Arc::clone(&ctx.http),
+                        &guild_id,
+                        &guild.name,
+                        icon_str.as_deref(),
+                        &owner_id,
+                        member_count,
+                        total_guilds,
+                    )
+                    .await;
+                }
             }
         }
         Event::GuildDelete(guild_delete) => {
             if guild_delete.unavailable != Some(true) {
-                ctx.cache.remove_bot_guild(&guild_delete.id.to_string());
+                let guild_id = guild_delete.id.to_string();
+                let removed = ctx.cache.remove_bot_guild(&guild_id);
+                let guild_name = removed
+                    .as_ref()
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| format!("Server {guild_id}"));
+                let icon = removed.and_then(|g| g.icon);
+                let total_guilds = ctx.cache.bot_guild_count();
+                crate::notifications::notify_bot_guild_leave(
+                    Arc::clone(&ctx.http),
+                    &guild_id,
+                    &guild_name,
+                    icon.as_deref(),
+                    total_guilds,
+                )
+                .await;
             }
         }
         Event::InteractionCreate(boxed) => {

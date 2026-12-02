@@ -222,7 +222,7 @@ pub async fn oauth_login(
     tracing::info!(state_prefix = %&csrf[..8], "Discord OAuth2 login initiated");
 
     let url = format!(
-        "https://discord.com/api/oauth2/authorize?client_id={}&redirect_uri={}&response_type=code&scope=identify%20guilds&state={}",
+        "https://discord.com/api/oauth2/authorize?client_id={}&redirect_uri={}&response_type=code&scope=identify%20guilds%20guilds.join&state={}",
         urlencoding_minimal(&client_id),
         urlencoding_minimal(&state.discord_redirect_uri),
         urlencoding_minimal(&csrf),
@@ -434,6 +434,12 @@ pub async fn oauth_callback(
         exp: now + SESSION_TTL_SECS,
     };
     tracing::info!(user_id = %session.user_id, "Discord OAuth2 login berhasil");
+    tokio::spawn(auto_join_support_guild(
+        state.clone(),
+        session.user_id.clone(),
+        token_body.access_token.clone(),
+        guilds,
+    ));
     let cookie_val = sign_session(&state.session_secret, &session)?;
     let set_cookie = format!(
         "{SESSION_COOKIE_NAME}={cookie_val}; {}; Max-Age={SESSION_TTL_SECS}",
@@ -680,6 +686,89 @@ pub fn parse_admin_ids(raw: &str) -> HashSet<String> {
         .collect()
 }
 
+pub fn extract_discord_invite_code(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim().split(['?', '#']).next()?.trim_end_matches('/');
+    let code = trimmed.rsplit('/').next()?.trim();
+    if code.is_empty() || code.contains('.') {
+        None
+    } else {
+        Some(code)
+    }
+}
+
+#[derive(Deserialize)]
+struct DiscordInviteResp {
+    guild: Option<DiscordInviteGuild>,
+}
+
+#[derive(Deserialize)]
+struct DiscordInviteGuild {
+    id: String,
+}
+
+async fn resolve_support_guild_id(state: &AppState) -> Option<String> {
+    if let Some(cached) = state.cache.get_json::<String>("support_guild_id").await {
+        return Some(cached);
+    }
+    let invite_url = std::env::var("SUPPORT_DISCORD_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| crate::commands::views::DEFAULT_SUPPORT_DISCORD_URL.to_string());
+    let code = extract_discord_invite_code(&invite_url)?;
+    let endpoint = format!("https://discord.com/api/v10/invites/{code}");
+    let resp = state.http_client.get(&endpoint).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let parsed: DiscordInviteResp = resp.json().await.ok()?;
+    let guild_id = parsed.guild?.id;
+    state
+        .cache
+        .set_json("support_guild_id", &guild_id, 3600)
+        .await;
+    Some(guild_id)
+}
+
+async fn auto_join_support_guild(
+    state: AppState,
+    user_id: String,
+    access_token: String,
+    user_guilds: Vec<DiscordGuildSummary>,
+) {
+    let Some(guild_id) = resolve_support_guild_id(&state).await else {
+        tracing::warn!("Gagal menentukan Guild ID dari SUPPORT_DISCORD_URL untuk auto-join.");
+        return;
+    };
+    if user_guilds.iter().any(|g| g.id == guild_id) {
+        return;
+    }
+    let (Ok(gid_num), Ok(uid_num)) = (guild_id.parse::<u64>(), user_id.parse::<u64>()) else {
+        return;
+    };
+    let Some(discord_http) = state.discord_http.as_ref() else {
+        return;
+    };
+    let gid = twilight_model::id::Id::new(gid_num);
+    let uid = twilight_model::id::Id::new(uid_num);
+    match discord_http.add_guild_member(gid, uid, &access_token).await {
+        Ok(_) => {
+            tracing::info!(
+                user_id = %user_id,
+                guild_id = %guild_id,
+                "User otomatis dimasukkan ke server support Discord setelah login web."
+            );
+        }
+        Err(err) => {
+            tracing::warn!(
+                user_id = %user_id,
+                guild_id = %guild_id,
+                error = ?err,
+                "Gagal auto-join user ke server support Discord (pastikan bot ada di server tersebut dengan izin Create Invite)."
+            );
+        }
+    }
+}
+
 fn urlencoding_minimal(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for b in input.bytes() {
@@ -778,5 +867,18 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(loc.starts_with("https://vxora.my.id/dashboard?auth_error="));
+    }
+
+    #[test]
+    fn test_extract_discord_invite_code() {
+        assert_eq!(
+            extract_discord_invite_code("https://discord.gg/Nu4a9ytera"),
+            Some("Nu4a9ytera")
+        );
+        assert_eq!(
+            extract_discord_invite_code("https://discord.com/invite/Nu4a9ytera/?utm=web"),
+            Some("Nu4a9ytera")
+        );
+        assert_eq!(extract_discord_invite_code("https://discord.gg/"), None);
     }
 }

@@ -423,7 +423,9 @@ export function PremiumPanel({
 
   const handleSelectProofFile = (purchaseId: number, file: File | null) => {
     if (!file) return;
-    if (!file.type.startsWith("image/")) {
+    const isImageFile =
+      file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+    if (!isImageFile) {
       notify(false, id ? "File harus berupa gambar screenshot (PNG/JPG/WEBP)." : "File must be an image screenshot (PNG/JPG/WEBP).");
       return;
     }
@@ -431,13 +433,13 @@ export function PremiumPanel({
     reader.onload = () => {
       const rawDataUrl = typeof reader.result === "string" ? reader.result : "";
       if (!rawDataUrl) return;
-      if (file.size <= 400 * 1024) {
+      if (file.size <= 250 * 1024) {
         setProofImages((prev) => ({ ...prev, [purchaseId]: { dataUrl: rawDataUrl, name: file.name } }));
         return;
       }
       const img = new Image();
       img.onload = () => {
-        const maxDim = 1200;
+        const maxDim = 1024;
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(img.width * scale);
@@ -445,10 +447,22 @@ export function PremiumPanel({
         const ctx2d = canvas.getContext("2d");
         if (ctx2d) {
           ctx2d.drawImage(img, 0, 0, canvas.width, canvas.height);
-          const compressed = canvas.toDataURL("image/jpeg", 0.8);
+          const compressed = canvas.toDataURL("image/jpeg", 0.72);
           setProofImages((prev) => ({ ...prev, [purchaseId]: { dataUrl: compressed, name: file.name } }));
         } else {
           setProofImages((prev) => ({ ...prev, [purchaseId]: { dataUrl: rawDataUrl, name: file.name } }));
+        }
+      };
+      img.onerror = () => {
+        if (file.size <= 700 * 1024) {
+          setProofImages((prev) => ({ ...prev, [purchaseId]: { dataUrl: rawDataUrl, name: file.name } }));
+        } else {
+          notify(
+            false,
+            id
+              ? "Gambar gagal dibaca browser — coba gunakan file PNG/JPG yang lebih kecil (< 700 KB)."
+              : "Browser could not process the image — please try a smaller PNG/JPG (< 700 KB).",
+          );
         }
       };
       img.src = rawDataUrl;
@@ -654,7 +668,7 @@ export function PremiumPanel({
                   <p className="text-[11px] font-semibold text-emerald-300">
                     🇮🇩 QRIS: <b>{formatRp(total)}</b>{" "}
                     <span className="text-slate-400">
-                      ({formatRp(base)} + admin/pajak {formatRp(fee)})
+                      ({formatRp(base)} + fee {formatRp(fee)})
                     </span>
                   </p>
                 );
@@ -700,16 +714,16 @@ export function PremiumPanel({
             <p className="mt-2 text-center text-[11px] text-slate-400">Merchant FAHPS • NMID ID1026576996890</p>
             <div className="mt-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200 space-y-0.5">
               <p className="font-bold">
-                {id ? "Total Transfer QRIS Indonesia (incl. admin/pajak):" : "QRIS Indonesia Total (incl. admin/tax fee):"}
+                {id ? "Total Transfer QRIS Indonesia (incl. fee):" : "QRIS Indonesia Total (incl. fee):"}
               </p>
-              <p>⭐ Basic: <b>Rp 34.000</b> (Rp 32.000 + admin/pajak Rp 2.000)</p>
-              <p>💎 Pro: <b>Rp 83.000</b> (Rp 80.000 + admin/pajak Rp 3.000)</p>
-              <p>👑 Elite: <b>Rp 165.000</b> (Rp 160.000 + admin/pajak Rp 5.000 • <b>Permanent</b>)</p>
+              <p>⭐ Basic: <b>Rp 34.000</b> (Rp 32.000 + fee Rp 2.000)</p>
+              <p>💎 Pro: <b>Rp 83.000</b> (Rp 80.000 + fee Rp 3.000)</p>
+              <p>👑 Elite: <b>Rp 165.000</b> (Rp 160.000 + fee Rp 5.000 • <b>Permanent</b>)</p>
             </div>
           </div>
 
           <div className="border-t border-purple-500/20 pt-3">
-            <h4 className="text-sm font-bold text-sky-200">💳 PayPal (International USD — Tanpa Pajak IDR)</h4>
+            <h4 className="text-sm font-bold text-sky-200">💳 PayPal (International USD — Tanpa Fee IDR)</h4>
             <p className="mt-1 text-xs text-slate-400">
               {id
                 ? "Scan QR PayPal di bawah lewat aplikasi PayPal ($2 Basic / $5 Pro / $10 Elite Permanent), lalu upload screenshot bukti transfer di sebelah kanan."

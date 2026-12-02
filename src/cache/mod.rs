@@ -63,6 +63,7 @@ pub struct CacheService {
     csrf_states: Arc<DashMap<String, i64>>,
     user_langs: Arc<DashMap<String, Lang>>,
     bot_guilds: Arc<DashMap<String, BotGuildInfo>>,
+    initial_bot_guild_ids: Arc<DashMap<String, ()>>,
     bot_guilds_synced_at: Arc<AtomicI64>,
     pub events_tx: broadcast::Sender<RealtimeEvent>,
 }
@@ -110,6 +111,7 @@ impl CacheService {
             csrf_states: Arc::new(DashMap::new()),
             user_langs: Arc::new(DashMap::new()),
             bot_guilds: Arc::new(DashMap::new()),
+            initial_bot_guild_ids: Arc::new(DashMap::new()),
             bot_guilds_synced_at: Arc::new(AtomicI64::new(0)),
             events_tx,
         }
@@ -235,16 +237,33 @@ impl CacheService {
         }
     }
 
-    /// Mencatat / memperbarui satu server Discord tempat bot bergabung.
-    pub fn upsert_bot_guild(&self, guild: BotGuildInfo) {
-        self.bot_guilds.insert(guild.id.clone(), guild);
-        self.bot_guilds_synced_at.store(now_unix(), Ordering::Relaxed);
+    /// Menandai daftar ID server bawaan dari Gateway `Ready` agar tidak dianggap invite baru saat startup.
+    pub fn seed_initial_bot_guilds<I: IntoIterator<Item = String>>(&self, ids: I) {
+        self.initial_bot_guild_ids.clear();
+        for id in ids {
+            self.initial_bot_guild_ids.insert(id, ());
+        }
     }
 
-    /// Menghapus server Discord ketika bot keluar / di-kick.
-    pub fn remove_bot_guild(&self, guild_id: &str) {
-        self.bot_guilds.remove(guild_id);
+    /// Mencatat / memperbarui satu server Discord tempat bot bergabung.
+    /// Mengembalikan `true` jika server ini adalah invite baru (bukan hidrasi startup).
+    pub fn upsert_bot_guild(&self, guild: BotGuildInfo) -> bool {
+        let was_startup = self.initial_bot_guild_ids.remove(&guild.id).is_some();
+        let existed = self.bot_guilds.insert(guild.id.clone(), guild).is_some();
         self.bot_guilds_synced_at.store(now_unix(), Ordering::Relaxed);
+        !was_startup && !existed
+    }
+
+    /// Menghapus server Discord ketika bot keluar / di-kick dan mengembalikan info lamanya bila ada.
+    pub fn remove_bot_guild(&self, guild_id: &str) -> Option<BotGuildInfo> {
+        self.initial_bot_guild_ids.remove(guild_id);
+        let removed = self.bot_guilds.remove(guild_id).map(|(_, v)| v);
+        self.bot_guilds_synced_at.store(now_unix(), Ordering::Relaxed);
+        removed
+    }
+
+    pub fn bot_guild_count(&self) -> usize {
+        self.bot_guilds.len()
     }
 
     /// Menyinkronkan daftar lengkap server tempat bot bergabung.

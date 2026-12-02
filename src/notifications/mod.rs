@@ -147,7 +147,7 @@ fn invoice_summary_parts(purchase: &PremiumPurchase, subtitle: Option<&str>) -> 
             .as_ref()
             .map(|t| {
                 format!(
-                    " / Rp {} (incl. admin/pajak Rp {})",
+                    " / Rp {} (incl. fee Rp {})",
                     crate::utils::formatting::format_coins(t.total_idr),
                     crate::utils::formatting::format_coins(t.admin_fee_idr)
                 )
@@ -476,7 +476,7 @@ pub async fn notify_premium_qris_with_image(
                 .as_ref()
                 .map(|t| {
                     format!(
-                        " / Rp {} (+admin/pajak Rp {})",
+                        " / Rp {} (+fee Rp {})",
                         crate::utils::formatting::format_coins(t.total_idr),
                         crate::utils::formatting::format_coins(t.admin_fee_idr)
                     )
@@ -524,10 +524,17 @@ pub async fn notify_premium_qris_with_image(
         if let Some(img) = &image {
             embed["image"] = serde_json::json!({ "url": format!("attachment://{}", img.filename) });
         }
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "username": "VEXORA Payment Proof",
             "embeds": [embed],
         });
+        if let Some(img) = &image {
+            payload["attachments"] = serde_json::json!([{
+                "id": 0,
+                "filename": img.filename,
+                "description": "Screenshot bukti transfer"
+            }]);
+        }
         let resp = if let Some(img) = &image {
             let (ct, body) = build_discord_webhook_file_multipart(
                 &payload,
@@ -638,4 +645,126 @@ pub async fn notify_premium_decision(http: Arc<HttpClient>, purchase: PremiumPur
         _ => return,
     };
     let _ = send_dm(&http, Id::new(uid), &msg).await;
+}
+
+/// Hardcoded channel ID untuk log aktivitas bot (invite/keluar server) — tidak disimpan di `.env`.
+pub const BOT_ACTIVITY_LOG_CHANNEL_ID: u64 = 1577497527354265702;
+
+fn discord_guild_icon_url(guild_id: &str, icon: Option<&str>) -> Option<String> {
+    let hash = icon?.trim();
+    if hash.is_empty() {
+        return None;
+    }
+    let ext = if hash.starts_with("a_") { "gif" } else { "png" };
+    Some(format!(
+        "https://cdn.discordapp.com/icons/{guild_id}/{hash}.{ext}?size=256"
+    ))
+}
+
+/// Membangun Embed Discord log ketika bot di-invite ke server baru atau keluar/di-kick dari server.
+pub fn render_bot_guild_event_embed(
+    joined: bool,
+    guild_id: &str,
+    guild_name: &str,
+    icon: Option<&str>,
+    owner_id: Option<&str>,
+    member_count: Option<u64>,
+    total_guilds: usize,
+) -> Embed {
+    let now = now_unix();
+    let (title, color, summary) = if joined {
+        (
+            "📥 Bot Di-invite ke Server Baru",
+            COLOR_SUCCESS,
+            "VEXORA baru saja bergabung ke sebuah server Discord.",
+        )
+    } else {
+        (
+            "📤 Bot Keluar / Di-kick dari Server",
+            COLOR_DANGER,
+            "VEXORA baru saja keluar atau dihapus dari sebuah server Discord.",
+        )
+    };
+
+    let mut lines = vec![
+        summary.to_string(),
+        String::new(),
+        format!("• **Server:** **{guild_name}** (`{guild_id}`)"),
+    ];
+    if let Some(oid) = owner_id.filter(|s| !s.trim().is_empty()) {
+        lines.push(format!("• **Owner:** <@{oid}> (`{oid}`)"));
+    }
+    if let Some(mc) = member_count {
+        lines.push(format!("• **Member:** **{mc}** user"));
+    }
+    lines.push(format!("• **Total Server Bot:** **{total_guilds}** server"));
+    lines.push(format!("• **Waktu:** <t:{now}:F> (<t:{now}:R>)"));
+
+    let mut builder = EmbedBuilder::new()
+        .title(title)
+        .description(lines.join("\n"))
+        .color(color)
+        .footer(EmbedFooterBuilder::new("VEXORA Server Activity Log"));
+
+    if let Some(icon_url) = discord_guild_icon_url(guild_id, icon) {
+        if let Ok(src) = ImageSource::url(icon_url) {
+            builder = builder.thumbnail(src);
+        }
+    }
+
+    builder.build()
+}
+
+async fn send_activity_log_embed(http: &HttpClient, embed: Embed) {
+    let channel_id: Id<ChannelMarker> = Id::new(BOT_ACTIVITY_LOG_CHANNEL_ID);
+    let embeds = [embed];
+    if let Err(err) = http.create_message(channel_id).embeds(&embeds).await {
+        warn!(
+            error = ?err,
+            channel_id = BOT_ACTIVITY_LOG_CHANNEL_ID,
+            "Gagal mengirim log aktivitas server ke channel Discord"
+        );
+    }
+}
+
+/// Mengirim log ke channel `1577497527354265702` ketika bot di-invite ke server baru.
+pub async fn notify_bot_guild_join(
+    http: Arc<HttpClient>,
+    guild_id: &str,
+    guild_name: &str,
+    icon: Option<&str>,
+    owner_id: &str,
+    member_count: Option<u64>,
+    total_guilds: usize,
+) {
+    let embed = render_bot_guild_event_embed(
+        true,
+        guild_id,
+        guild_name,
+        icon,
+        Some(owner_id),
+        member_count,
+        total_guilds,
+    );
+    send_activity_log_embed(&http, embed).await;
+}
+
+/// Mengirim log ke channel `1577497527354265702` ketika bot keluar / di-kick dari server.
+pub async fn notify_bot_guild_leave(
+    http: Arc<HttpClient>,
+    guild_id: &str,
+    guild_name: &str,
+    icon: Option<&str>,
+    total_guilds: usize,
+) {
+    let embed = render_bot_guild_event_embed(
+        false,
+        guild_id,
+        guild_name,
+        icon,
+        None,
+        None,
+        total_guilds,
+    );
+    send_activity_log_embed(&http, embed).await;
 }

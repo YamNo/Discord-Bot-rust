@@ -189,9 +189,9 @@ impl PremiumService {
                 daily_bonus: 500,
                 badge: "⭐ Basic",
                 perks: &[
-                    "+10% XP & Coins from every mini-game",
-                    "+500 bonus Coins on /daily",
-                    "Premium badge on your profile",
+                    "Server-wide +10% XP & Coins for all members in mini-games",
+                    "Server-wide +500 bonus Coins on /daily for every member",
+                    "⭐ Basic Server badge & active server rank status",
                 ],
             },
             PremiumTierDef {
@@ -209,9 +209,9 @@ impl PremiumService {
                 daily_bonus: 1_500,
                 badge: "💎 Pro",
                 perks: &[
-                    "+25% XP & Coins from every mini-game",
-                    "+1,500 bonus Coins on /daily",
-                    "Pro badge & priority support",
+                    "Server-wide +25% XP & Coins for all members in mini-games",
+                    "Server-wide +1,500 bonus Coins on /daily for every member",
+                    "💎 Pro Server badge, event multiplier support & priority support",
                 ],
             },
             PremiumTierDef {
@@ -229,10 +229,10 @@ impl PremiumService {
                 daily_bonus: 3_000,
                 badge: "👑 Elite",
                 perks: &[
-                    "Permanent / Lifetime access (no expiry!)",
-                    "+50% XP & Coins from every mini-game",
-                    "+3,000 bonus Coins on /daily",
-                    "Elite badge, early event access & priority support",
+                    "Permanent Server Rank (Lifetime access — no expiry!)",
+                    "Server-wide +50% XP & Coins for all members in mini-games",
+                    "Server-wide +3,000 bonus Coins on /daily for every member",
+                    "👑 Elite Server badge, early event access & VIP priority support",
                 ],
             },
         ]
