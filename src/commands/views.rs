@@ -734,6 +734,11 @@ pub fn render_balance_v2(
             format!("⏳ {}", format_duration_lang(secs, lang))
         }
     };
+    let daily_cd_status = if daily_cd > 0 {
+        format!("⏳ {} d", (daily_cd + 86_399) / 86_400)
+    } else {
+        cd_status(daily_cd)
+    };
 
     let mut children = vec![
         v2_section_btn(
@@ -759,7 +764,7 @@ pub fn render_balance_v2(
 
     children.push(v2_text(format!(
         "📅 **Daily Reward:** {} (🔥 Streak: {} {})\n🎁 **Weekly Reward:** {}\n💼 **Work Shift:** {}",
-        cd_status(daily_cd),
+        daily_cd_status,
         player.daily_streak,
         tr(lang, "days", "hari"),
         cd_status(weekly_cd),
